@@ -115,6 +115,12 @@ def empty_home(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(tmp_path_factory.mktemp("empty_home"))
 
 
+@pytest.fixture(autouse=True)
+def _pin_home(monkeypatch: pytest.MonkeyPatch, empty_home: str) -> None:
+    """Point HOME at `empty_home` so a hook subprocess that inherits the env is isolated too."""
+    monkeypatch.setenv("HOME", empty_home)
+
+
 @pytest.fixture(scope="session")
 def hooks_dir() -> Path:
     """Resolve the plugin's hooks directory."""
@@ -123,7 +129,7 @@ def hooks_dir() -> Path:
 
 @pytest.fixture
 def run_pretooluse(
-    hooks_dir: Path, tmp_path: Path, empty_home: str
+    hooks_dir: Path, tmp_path: Path
 ) -> Callable[[dict[str, Any]], subprocess.CompletedProcess[str]]:
     """Return a callable that pipes a payload through the PreToolUse dispatcher.
 
@@ -140,7 +146,6 @@ def run_pretooluse(
     def _run(payload: dict[str, Any]) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env.pop("CLAUDE_PROJECT_DIR", None)
-        env["HOME"] = empty_home
         # Point the session-keyed state bridge at a per-test tmp dir so hooks
         # that debounce via lib.state never read/write the shared system temp
         # bridge, keeping the subprocess suite isolated and rerunnable.
