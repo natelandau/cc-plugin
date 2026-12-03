@@ -184,6 +184,14 @@ CASES: tuple[Case, ...] = (
         expect_exit=0,
     ),
     Case(
+        id="git reset --hard after a subshell heredoc with an apostrophe blocked",
+        make_payload=lambda r: _bash(
+            "(cd sub && cat > notes.md <<'E'\ndon't\nE\n)\ngit reset --hard", cwd=r["feat"]
+        ),
+        expect_exit=2,
+        stderr_contains=("reset --hard",),
+    ),
+    Case(
         id="git reset --hard blocked",
         make_payload=lambda r: _bash("git reset --hard HEAD~1", cwd=r["feat"]),
         expect_exit=2,

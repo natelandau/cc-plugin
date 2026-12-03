@@ -606,7 +606,9 @@ def test_scrub_message_args_ignores_heredoc_operator_inside_message_body(
         ("cat <<EOF > f\nrm x\nEOF", (), False),
         # A body a shell runs, or one with a live substitution, stays.
         ("bash <<'EOF'\nrm x\nEOF", (), True),
+        ("cat > s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", (), True),
         ("cat <<'EOF' | sh\nrm x\nEOF", (), True),
+        ("cat <<'EOF' \\\n| sh\nrm x\nEOF", (), True),
         # Only the substitution in an unquoted data body runs, so only it stays.
         ("cat > f <<EOF\n$(rm x)\nEOF", (), True),
         ("cat > f <<EOF\n$(date)\nrm x\nEOF", (), False),
@@ -640,6 +642,35 @@ def test_drop_data_heredocs(
     assert ("rm x" in result) is kept
     assert result.split("\n")[0] == command.split("\n", maxsplit=1)[0]
     assert "\nEOF" in result
+
+
+@pytest.mark.parametrize(
+    ("command", "kept"),
+    [
+        # An interpreter body may shell out; copied text does not run.
+        ("python3 - <<'EOF'\nrm x\nEOF", True),
+        ("node <<'EOF'\nrm x\nEOF", True),
+        ("ruby <<'EOF'\nrm x\nEOF", True),
+        ("perl <<'EOF'\nrm x\nEOF", True),
+        ("cat > f <<'EOF'\nrm x\nEOF", False),
+        # An enclosing construct on other lines can send the output on.
+        ("(\ncat <<'EOF'\nrm x\nEOF\n) | sh", True),
+        ("(cd a; cat <<'EOF'\nrm x\nEOF\n) | sh", True),
+        ("eval $(\ncat <<'EOF'\nrm x\nEOF\n)", True),
+        ("eval `\ncat <<'EOF'\nrm x\nEOF\n`", True),
+        ("{\ncat <<'EOF'\nrm x\nEOF\n} > s.sh\nbash s.sh", True),
+        ("for i in 1; do\ncat <<'EOF'\nrm x\nEOF\ndone | sh", True),
+        ("for i in 1; do\ncat > f <<'EOF'\nrm x\nEOF\ndone || true", False),
+        ("(cd a)\ncat > f <<'EOF'\nrm x\nEOF", False),
+    ],
+)
+def test_drop_data_heredocs_keep_runnable(
+    bash: ModuleType,
+    command: str,
+    kept: bool,  # noqa: FBT001
+) -> None:
+    """Verify keep_runnable keeps each body that could run and drops copied text."""
+    assert ("rm x" in bash.drop_data_heredocs(command, keep_runnable=True)) is kept
 
 
 def test_resolve_data_sinks_warns_about_each_dropped_entry(
