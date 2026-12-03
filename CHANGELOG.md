@@ -1,3 +1,13 @@
+## v0.30.0 (2026-12-03)
+
+### Feat
+
+- **toolkit**: add a setting for commands that read heredocs as data
+
+### Fix
+
+- **protect-secrets**: stop false blocks on unrelated text (#26)
+
 ## v0.29.1 (2026-11-22)
 
 ### Refactor
