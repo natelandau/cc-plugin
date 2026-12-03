@@ -7,6 +7,12 @@ For Bash the command is matched against a list of risky patterns
 Allowlisted templates like `.env.example` always pass through, and so does
 a file named only in a commit message or PR/issue title or body.
 
+Built-in Bash rules match one statement at a time, so a command name in one
+statement never pairs with a file named in another. A heredoc is matched
+together with the command that reads it, and the text that a `cat` or `tee`
+heredoc only copies is skipped. Project rules match the whole command on
+one line, heredoc text included, so they can span statements.
+
 Rule data (allowlist, sensitive-file rules, bash-command rules) lives in
 `protect_secrets.rules.toml` next to this file; the script loads it on
 every invocation. Edit that file to add, remove, or tune a rule.
@@ -101,9 +107,9 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     """Return a block Decision for a sensitive-file access, else None.
 
     Builds the tool input into named fields, short-circuits on an
-    allowlisted template, then matches one `[[rule]]` list (each rule
-    targeting a named field). Returns a blocking Decision with the BLOCKED
-    reason string, or None when allowed.
+    allowlisted template, then matches the built-in rules against each
+    statement and the project rules against the whole command. Returns a
+    blocking Decision with the BLOCKED reason string, or None when allowed.
     """
     tool_name = event.get("tool_name", "")
     tool_input = event.get("tool_input") or {}
@@ -129,24 +135,33 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
                 f"(or command/content) or use conditions.",
                 file=sys.stderr,
             )
-    secret_rules = (*rules.parse_rules(data, "rule", required=SECRET_FIELDS), *project_rules)
+    builtin_rules = rules.parse_rules(data, "rule", required=SECRET_FIELDS)
     fields = _match_fields(tool_name, tool_input)
 
     # A safe template as the whole file_path (Read/Edit/Write of a single
     # path) short-circuits before any rule.
     if _is_allowlisted(fields["file_path"], allowlist):
         return None
-    # For Bash, drop commit-message and PR text first (a message naming
-    # `web/.env` touches no file), then the allowlisted template tokens so a
-    # `.env.example` reference cannot suppress a separate secret access in the
-    # same compound command. Message scrubbing must run first: the allowlist
-    # scrub collapses newlines, which heredoc detection needs.
-    fields["command"] = _scrub_allowlisted(bash.scrub_message_args(fields["command"]), allowlist)
+    # For Bash, drop commit-message and PR text first (prose naming `web/.env`
+    # touches no file), then the allowlisted template tokens so a `.env.example`
+    # reference cannot suppress a separate secret access in the same compound
+    # command. The allowlist scrub must run last: it collapses newlines, which
+    # heredoc detection and statement splitting need.
+    command = bash.scrub_message_args(fields["command"])
+    # A program body is kept because it can shell out to read a secret.
+    shell_text = bash.drop_data_heredocs(command, keep_runnable=True)
+    statements = [text for text, _ in bash.split_statements(shell_text, join_pipelines=True)]
 
-    # One rule list serves every tool because each rule targets a named
-    # field: a file_path rule can't match a Bash call (empty file_path),
-    # and a command rule can't match a file edit.
-    matched = rules.first_match(secret_rules, fields=fields)
+    def match(rule_set: tuple[rules.Rule, ...], text: str) -> rules.Rule | None:
+        scrubbed = _scrub_allowlisted(text, allowlist)
+        return rules.first_match(rule_set, fields={**fields, "command": scrubbed})
+
+    # A Read/Edit/Write call has an empty command, which is one empty statement,
+    # so its file_path rules are tested once.
+    hits = (match(builtin_rules, text) for text in (*statements, *bash.heredoc_inputs(command)))
+    matched = next((hit for hit in hits if hit), None)
+    if matched is None and project_rules:
+        matched = match(project_rules, command)
     if matched:
         # The bracket slug is the hook id a user disables (see Decision.blocked);
         # the rule id rides in the message so the specific rule stays visible.

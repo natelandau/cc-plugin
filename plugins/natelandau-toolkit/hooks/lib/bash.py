@@ -48,8 +48,9 @@ if TYPE_CHECKING:
 # is one of them, so the lines of a multi-line script are separate clauses; a
 # `\`-continued or quoted newline is already filler by then and never splits.
 # Wrapped in surrounding whitespace so each split part arrives trimmed at the
-# boundary.
-_SEQUENCE_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
+# boundary. The lookbehind keeps the scan linear: without it, every offset inside
+# a long run of spaces rescans the rest of the run.
+_SEQUENCE_SPLIT = re.compile(r"(?:(?<!\s)\s+)?(?:&&|\|\||;|\n)\s*")
 
 # Sequence operators plus a single pipe and a background `&`, so each pipeline
 # stage and backgrounded command is its own clause.
@@ -250,8 +251,17 @@ def mask_comparisons(masked: str) -> str:
     return "".join(out)
 
 
+# A pipe at the end of a line, with any comment or blank lines after it: the
+# pipeline continues on the next line, so that newline ends no statement.
+_PIPE_LINE_BREAK = re.compile(r"(?<!\|)\|&?(?:[ \t]*(?:#[^\n]*)?\n)+")
+
+
 def _split_with_separators(
-    command: str, pattern: re.Pattern[str], *, top_level_only: bool = False
+    command: str,
+    pattern: re.Pattern[str],
+    *,
+    top_level_only: bool = False,
+    keep_pipelines: bool = False,
 ) -> list[tuple[str, str]]:
     """Split `command` on `pattern`, pairing each clause with the operator ahead of it.
 
@@ -264,12 +274,15 @@ def _split_with_separators(
     comparing it to an operator. The first clause carries an empty separator.
     Operator positions are found on the quote-masked view so a metacharacter
     inside quotes never splits, while the clauses are sliced verbatim out of
-    the original string.
+    the original string. `keep_pipelines` stops a newline that follows a pipe
+    from splitting.
     """
     # Blanking substitutions first keeps an operator inside `$( )`, backticks,
     # or `<( )` from splitting, and keeps a quote inside a heredoc there from
     # unbalancing the quote mask.
     masked = mask_quoted(blank_substitutions(command) if top_level_only else command)
+    if keep_pipelines:
+        masked = _PIPE_LINE_BREAK.sub(lambda m: _MASK_FILL * len(m.group()), masked)
     parts: list[tuple[str, str]] = []
     last = 0
     separator = ""
@@ -311,11 +324,11 @@ def split_clauses(command: str, *, include_pipes: bool = False) -> list[str]:
 
 # Statement separators: `&&`, `||`, `;`, a newline, and a control `&` that
 # backgrounds the statement before it. The `&` of `2>&1`, `>&2`, `&>`, and `|&`
-# is not one.
-_STATEMENT_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\n|(?<![<>&|])&(?![>&]))\s*")
+# is not one. The lookbehind keeps the scan linear, as in _SEQUENCE_SPLIT.
+_STATEMENT_SPLIT = re.compile(r"(?:(?<!\s)\s+)?(?:&&|\|\||;|\n|(?<![<>&|])&(?![>&]))\s*")
 
 
-def split_statements(command: str) -> list[tuple[str, str]]:
+def split_statements(command: str, *, join_pipelines: bool = False) -> list[tuple[str, str]]:
     """Split a Bash command into statements, each paired with the operator after it.
 
     Use to walk a command statement by statement when each statement's
@@ -328,8 +341,14 @@ def split_statements(command: str) -> list[tuple[str, str]]:
 
     Args:
         command: The Bash command string to split.
+        join_pipelines: Keep a pipeline that breaks its line after `|` as one
+            statement. A comment that ends in `|` also joins the next line, so
+            leave it off when tracking `cd` from statement to statement.
+            Defaults to False.
     """
-    parts = _split_with_separators(command, _STATEMENT_SPLIT, top_level_only=True)
+    parts = _split_with_separators(
+        command, _STATEMENT_SPLIT, top_level_only=True, keep_pipelines=join_pipelines
+    )
     return [
         (clause, parts[i + 1][0].strip() if i + 1 < len(parts) else "")
         for i, (_, clause) in enumerate(parts)
@@ -727,7 +746,9 @@ class _Heredoc(NamedTuple):
     `consumer` is the raw opening line from the command that reads the
     heredoc onward; `masked_line` is the whole opening line, quote-masked;
     `op_end` is where the heredoc operator ends in it; `rest` is the command
-    text after the delimiter line.
+    text after the delimiter line. `in_subshell` is whether a `(` or backtick
+    is still open at the operator; `in_compound` is whether a `{`, `do`,
+    `then`, or `case` comes before it.
     """
 
     consumer: str
@@ -737,6 +758,8 @@ class _Heredoc(NamedTuple):
     quoted_tag: str
     body: str
     rest: str
+    in_subshell: bool
+    in_compound: bool
 
 
 def _scrub_stdin_heredocs(command: str) -> str:
@@ -754,11 +777,12 @@ def _scrub_stdin_heredocs(command: str) -> str:
     )
 
 
-# Commands that read a heredoc as data: they copy it (`cat`, `tee`) or run it
-# as a program in a language other than shell, whose body the hook does not
-# judge. Any other consumer may run its stdin as shell (`sh`, `su`, `sudo -s`,
-# `script`, `exec 3<<`, `$SHELL`), so its body is kept and judged.
-_DATA_SINKS = frozenset({"cat", "tee", "node", "ruby", "perl"})
+# Commands that read a heredoc as data: they copy it, or run it as a program in
+# a language other than shell. Any other consumer may run its stdin as shell
+# (`sh`, `su`, `sudo -s`, `script`, `exec 3<<`, `$SHELL`), so its body is kept
+# and judged.
+_COPY_SINKS = frozenset({"cat", "tee"})
+_INTERPRETER_SINKS = frozenset({"node", "ruby", "perl"})
 # Words whose real executable is the next non-flag word (`sudo rm`, `nice sh`).
 COMMAND_LAUNCHERS = frozenset(
     {"sudo", "doas", "env", "command", "builtin", "exec", "nice", "nohup", "time"}
@@ -786,6 +810,12 @@ _SINK_LAUNCHERS = frozenset({"sudo", "env"})
 # subshell, or a substitution.
 _SINK_TAIL_FORBIDDEN = re.compile(r"[|;&()`]")
 _FD_DUP_RE = re.compile(r"\d*[<>]&\d*-?|&>>?")
+_COMPOUND_OPEN_RE = re.compile(r"(?<!\S)(?:\{|do|then|case)(?!\S)")
+# The close of a compound command whose output is piped or redirected, which
+# sends on what a `cat` inside it prints (`done | sh`, `} > s.sh`).
+_COMPOUND_OUTPUT_RE = re.compile(
+    r"(?:^|;)[ \t]*(?:\}|done|fi|esac)(?![\w-])[^;&|>\n]*(?:\|(?!\|)|>)", re.MULTILINE
+)
 
 
 def _sink_head(consumer_masked: str) -> str:
@@ -876,19 +906,36 @@ def _redirect_targets(words: Sequence[str]) -> list[str]:
 _ENV_ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks) -> bool:
+def _enclosing_output_may_run(h: _Heredoc) -> bool:
+    """Return whether a construct opened on another line can pass on the consumer's output."""
+    return h.in_subshell or (h.in_compound and _COMPOUND_OUTPUT_RE.search(h.rest) is not None)
+
+
+def _output_may_run(h: _Heredoc) -> bool:
+    """Return whether the heredoc's own line can pass its consumer's output to a command."""
+    if h.head_separator in ("(", "`"):
+        return True
+    tail = _FD_DUP_RE.sub(" ", h.masked_line[h.op_end :])
+    return _SINK_TAIL_FORBIDDEN.search(tail) is not None
+
+
+def _consumer_word(h: _Heredoc) -> str:
+    """Return the command word that reads a heredoc, as written."""
+    return _sink_head(h.masked_line[len(h.masked_line) - len(h.consumer) :])
+
+
+def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool) -> bool:
     """Return whether the shell hands this heredoc's body to a command that reads it as data."""
     if _MESSAGE_CMD_RE.match(h.consumer):
         return True
-    if h.head_separator in ("(", "`"):
+    # Kept text holding an apostrophe unbalances the quote mask of everything
+    # after it, so only a caller that asks keeps a body for its surroundings.
+    if _output_may_run(h) or (keep_runnable and _enclosing_output_may_run(h)):
         return False
-    tail = _FD_DUP_RE.sub(" ", h.masked_line[h.op_end :])
-    if _SINK_TAIL_FORBIDDEN.search(tail):
-        return False
-    consumer_masked = h.masked_line[len(h.masked_line) - len(h.consumer) :]
-    command_word = _sink_head(consumer_masked)
+    command_word = _consumer_word(h)
     head = command_word.rsplit("/", 1)[-1]
-    builtin_sink = head in _DATA_SINKS or bool(_PYTHON_RE.match(head))
+    runs_program = head in _INTERPRETER_SINKS or bool(_PYTHON_RE.match(head))
+    builtin_sink = head in _COPY_SINKS or (runs_program and not keep_runnable)
     if not builtin_sink and command_word not in extra_sinks.commands:
         return False
     # A file the heredoc writes and a later line runs (`bash /tmp/s.sh`) makes
@@ -903,7 +950,12 @@ def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks) -> bool:
     )
     for word in written:
         name = Path(strip_quotes(word.lstrip("<>|&0123456789"))).name
-        if name and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", h.rest):
+        # The substring test skips a regex compile and scan for most names.
+        if (
+            name
+            and name in h.rest
+            and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", h.rest)
+        ):
             return False
     return True
 
@@ -1061,7 +1113,9 @@ def _after_heredoc(command: str, op: re.Match[str]) -> int:
     return len(command)
 
 
-def drop_data_heredocs(command: str, *, extra_sinks: DataSinks | None = None) -> str:
+def drop_data_heredocs(
+    command: str, *, extra_sinks: DataSinks | None = None, keep_runnable: bool = False
+) -> str:
     """Return `command` with each heredoc body that the shell treats as data removed.
 
     Use before reading a command line by line for commands, so the text of a
@@ -1071,28 +1125,58 @@ def drop_data_heredocs(command: str, *, extra_sinks: DataSinks | None = None) ->
     non-shell interpreter (`python3 -`, `node`), a command in `extra_sinks`,
     or a commit or PR message command, with no pipe, list, or substitution
     after the heredoc operator, and no later mention of a file it writes.
-    Every other body stays. When an
-    unquoted tag lets a data body run `$(...)` or backtick substitutions, only
-    their bodies stay, each as its own line. The line that opens the heredoc,
-    with its redirects, always stays, and so does the delimiter line.
+    Every other body stays. When an unquoted tag
+    lets a data body run `$(...)` or backtick substitutions, only their bodies
+    stay, each as its own line. The line that opens the heredoc, with its
+    redirects, always stays, and so does the delimiter line.
 
     Args:
         command: The Bash command string to scrub.
         extra_sinks: Further commands whose heredoc is data, such as a CLI
             that reads a note body from stdin, from `resolve_data_sinks`.
             Defaults to none.
+        keep_runnable: Also keep a body that a non-shell interpreter runs, or
+            that sits in a subshell, substitution, or piped or redirected block
+            opened on another line. For rules that match unanchored text and so
+            tolerate a kept apostrophe. Defaults to False.
     """
     sinks = extra_sinks or DataSinks()
-    return _rewrite_heredocs(command, partial(_data_heredoc_commands, extra_sinks=sinks))
+    return _rewrite_heredocs(
+        command,
+        partial(_data_heredoc_commands, extra_sinks=sinks, keep_runnable=keep_runnable),
+    )
 
 
-def _data_heredoc_commands(h: _Heredoc, *, extra_sinks: DataSinks) -> list[str] | None:
+def heredoc_inputs(command: str) -> list[str]:
+    """Return each heredoc that a command acts on, as its opening line and body together.
+
+    Use to match a command with the input it reads (`xargs rm <<'EOF'`), which
+    splitting into statements separates. Text that `cat` or `tee` only copies
+    to a file or the terminal is left out.
+
+    Args:
+        command: The Bash command string to scan.
+    """
+    inputs: list[str] = []
+
+    def collect(h: _Heredoc) -> None:
+        copies = _consumer_word(h).rsplit("/", 1)[-1] in _COPY_SINKS
+        if not copies or _output_may_run(h) or _enclosing_output_may_run(h):
+            inputs.append(f"{h.consumer}\n{h.body}")
+
+    _rewrite_heredocs(command, collect)
+    return inputs
+
+
+def _data_heredoc_commands(
+    h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool
+) -> list[str] | None:
     """Return the lines of a data heredoc body that still run, or None to keep the body.
 
     A data body runs nothing, except the substitutions of an unquoted tag,
     which run when the shell expands the body.
     """
-    if not _is_data_heredoc(h, extra_sinks=extra_sinks):
+    if not _is_data_heredoc(h, extra_sinks=extra_sinks, keep_runnable=keep_runnable):
         return None
     if h.quoted_tag:
         return []
@@ -1109,15 +1193,21 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
     Walks the command line by line, carrying quote state across newlines and
     skipping every heredoc body, because a body is not shell-quoted: an
     apostrophe in it (`don't`) would otherwise open a quote that swallows the
-    rest of the command. A heredoc operator seen only inside a quote, or a
-    second operator on one line, means the walk can no longer tell body from
-    shell, so nothing after it is rewritten.
+    rest of the command. A heredoc operator seen only inside a quote, a second
+    operator on one line, or an operator on a line that a trailing backslash
+    continues means the walk can no longer tell body from shell, so nothing
+    after it is rewritten.
     """
+    if "<<" not in command:
+        return command
     lines = command.split("\n")
     view = _blank_message_heredocs(command).split("\n")
     out: list[str] = []
     quote = ""
     unsure = False
+    open_parens = 0
+    in_backticks = False
+    in_compound = False
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -1131,9 +1221,19 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
             view[i - 1][raw.start()] == "<" and masked[raw.start()] != "<"
             for raw in _HEREDOC_OP_RE.finditer(line)
         )
-        if hidden or len(ops) > 1:
+        if hidden or len(ops) > 1 or (ops and masked.endswith("\\")):
             unsure = True
             continue
+        # Judge the heredoc by what is open at its operator, then count the rest
+        # of the line for the lines that follow.
+        head = masked[: ops[0].start()] if ops else masked
+        tail = masked[len(head) :]
+        open_parens = max(0, open_parens + head.count("(") - head.count(")"))
+        in_backticks ^= head.count("`") % 2 == 1
+        in_compound = in_compound or _COMPOUND_OPEN_RE.search(head) is not None
+        in_subshell = open_parens > 0 or in_backticks
+        open_parens = max(0, open_parens + tail.count("(") - tail.count(")"))
+        in_backticks ^= tail.count("`") % 2 == 1
         # Re-match on the raw line: masking hides the delimiter's own quotes.
         op = _HEREDOC_OP_RE.match(line, ops[0].start()) if ops else None
         if op is None:
@@ -1149,7 +1249,6 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
         )
         if end is None:
             continue
-        head = masked[: op.start()]
         separators = list(_LINE_CLAUSE_SPLIT.finditer(head))
         consumer_start = separators[-1].end() if separators else 0
         replacement = rewrite(
@@ -1161,6 +1260,8 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
                 quoted_tag=op.group("q"),
                 body="\n".join(lines[i:end]),
                 rest="\n".join(lines[end + 1 :]),
+                in_subshell=in_subshell,
+                in_compound=in_compound,
             )
         )
         if replacement is None:
