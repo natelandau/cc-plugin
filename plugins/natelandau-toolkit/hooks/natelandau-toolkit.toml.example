@@ -58,7 +58,10 @@ disabled_hooks = []
 # Commands that read heredoc text as data, such as a notes CLI that reads a
 # page body from stdin with `--body-file - <<'EOF'`. The branch-protection
 # hook reads the text of any other heredoc as shell commands, so prose with a
-# ">" or a line that starts with "rm" is blocked on a protected branch.
+# ">" or a line that starts with "rm" is blocked on a protected branch. The
+# protect-secrets hook blocks prose such as "cat .env" in the same way, and it
+# obeys this list too. It always checks the program text of an interpreter
+# (python3, node, ruby, perl), even if the list names that interpreter.
 # Each entry is a command name, which matches the command typed without a
 # path, or an absolute path, which matches that exact path. The heredoc stays
 # subject to the same limits as `cat`: a pipe after it, or a substitution in

@@ -35,7 +35,7 @@ import re
 import shlex
 import sys
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -860,6 +860,13 @@ def resolve_data_sinks(configured: Sequence[str]) -> DataSinks:
     Returns:
         DataSinks: The entries kept.
     """
+    return _resolve_data_sinks(tuple(configured))
+
+
+# Cached so that two hooks in one dispatcher run print each warning once.
+@cache
+def _resolve_data_sinks(configured: tuple[str, ...]) -> DataSinks:
+    """Return the usable entries of `configured`, as `resolve_data_sinks` describes."""
     kept: set[str] = set()
     for raw in configured:
         entry = raw.strip()
@@ -919,6 +926,11 @@ def _output_may_run(h: _Heredoc) -> bool:
     return _SINK_TAIL_FORBIDDEN.search(tail) is not None
 
 
+def _is_interpreter(head: str) -> bool:
+    """Return whether a command name is a non-shell interpreter that runs its stdin."""
+    return head in _INTERPRETER_SINKS or _PYTHON_RE.match(head) is not None
+
+
 def _consumer_word(h: _Heredoc) -> str:
     """Return the command word that reads a heredoc, as written."""
     return _sink_head(h.masked_line[len(h.masked_line) - len(h.consumer) :])
@@ -934,8 +946,11 @@ def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool
         return False
     command_word = _consumer_word(h)
     head = command_word.rsplit("/", 1)[-1]
-    runs_program = head in _INTERPRETER_SINKS or bool(_PYTHON_RE.match(head))
-    builtin_sink = head in _COPY_SINKS or (runs_program and not keep_runnable)
+    runs_program = _is_interpreter(head)
+    # Listing an interpreter as a data sink must not hide the program it runs.
+    if runs_program and keep_runnable:
+        return False
+    builtin_sink = head in _COPY_SINKS or runs_program
     if not builtin_sink and command_word not in extra_sinks.commands:
         return False
     # A file the heredoc writes and a later line runs (`bash /tmp/s.sh`) makes
@@ -1147,21 +1162,32 @@ def drop_data_heredocs(
     )
 
 
-def heredoc_inputs(command: str) -> list[str]:
+def heredoc_inputs(command: str, *, extra_sinks: DataSinks | None = None) -> list[str]:
     """Return each heredoc that a command acts on, as its opening line and body together.
 
     Use to match a command with the input it reads (`xargs rm <<'EOF'`), which
     splitting into statements separates. Text that `cat` or `tee` only copies
-    to a file or the terminal is left out.
+    to a file or the terminal is left out, and so is text with no live
+    substitution that a command in `extra_sinks` reads.
 
     Args:
         command: The Bash command string to scan.
+        extra_sinks: Further commands whose heredoc is data, from
+            `resolve_data_sinks`. An interpreter named there is still
+            reported. Defaults to none.
     """
+    sinks = extra_sinks or DataSinks()
     inputs: list[str] = []
 
     def collect(h: _Heredoc) -> None:
-        copies = _consumer_word(h).rsplit("/", 1)[-1] in _COPY_SINKS
-        if not copies or _output_may_run(h) or _enclosing_output_may_run(h):
+        command_word = _consumer_word(h)
+        head = command_word.rsplit("/", 1)[-1]
+        is_data = head in _COPY_SINKS or (
+            command_word in sinks.commands
+            and not _is_interpreter(head)
+            and _heredoc_is_inert(h.quoted_tag, h.body)
+        )
+        if not is_data or _output_may_run(h) or _enclosing_output_may_run(h):
             inputs.append(f"{h.consumer}\n{h.body}")
 
     _rewrite_heredocs(command, collect)

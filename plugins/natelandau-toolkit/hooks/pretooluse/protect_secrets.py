@@ -10,7 +10,8 @@ a file named only in a commit message or PR/issue title or body.
 Built-in Bash rules match one statement at a time, so a command name in one
 statement never pairs with a file named in another. A heredoc is matched
 together with the command that reads it, and the text that a `cat` or `tee`
-heredoc only copies is skipped. Project rules match the whole command on
+heredoc only copies is skipped, as is the text read by a command in the global
+`heredoc_data_commands` setting. Project rules match the whole command on
 one line, heredoc text included, so they can span statements.
 
 Rule data (allowlist, sensitive-file rules, bash-command rules) lives in
@@ -148,8 +149,9 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     # command. The allowlist scrub must run last: it collapses newlines, which
     # heredoc detection and statement splitting need.
     command = bash.scrub_message_args(fields["command"])
+    sinks = bash.resolve_data_sinks(cfg.heredoc_data_commands)
     # A program body is kept because it can shell out to read a secret.
-    shell_text = bash.drop_data_heredocs(command, keep_runnable=True)
+    shell_text = bash.drop_data_heredocs(command, extra_sinks=sinks, keep_runnable=True)
     statements = [text for text, _ in bash.split_statements(shell_text, join_pipelines=True)]
 
     def match(rule_set: tuple[rules.Rule, ...], text: str) -> rules.Rule | None:
@@ -158,7 +160,10 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
 
     # A Read/Edit/Write call has an empty command, which is one empty statement,
     # so its file_path rules are tested once.
-    hits = (match(builtin_rules, text) for text in (*statements, *bash.heredoc_inputs(command)))
+    hits = (
+        match(builtin_rules, text)
+        for text in (*statements, *bash.heredoc_inputs(command, extra_sinks=sinks))
+    )
     matched = next((hit for hit in hits if hit), None)
     if matched is None and project_rules:
         matched = match(project_rules, command)

@@ -7,7 +7,7 @@ exit 0 = allow, exit 2 = block.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -728,6 +728,33 @@ def test_project_rule_without_field_warns_and_cannot_match(
     assert "bare" in captured.err
     assert "cannot match" in captured.err
     assert decision is None
+
+
+@pytest.mark.parametrize(
+    ("configured", "command", "blocked"),
+    [
+        pytest.param((), "notes add - <<'E'\nNever cat .env\nE", True, id="not listed"),
+        pytest.param(("notes",), "notes add - <<'E'\nNever cat .env\nE", False, id="listed"),
+        pytest.param(("notes",), "notes add - <<E\n$(cat .env)\nE", True, id="substitution"),
+        pytest.param(("notes",), "notes add - <<'E' | sh\ncat .env\nE", True, id="piped"),
+        pytest.param(("notes",), "notes add .env; cat .env", True, id="outside the heredoc"),
+        pytest.param(
+            ("python3",), "python3 - <<'E'\nos.system('cat .env')\nE", True, id="interpreter"
+        ),
+    ],
+)
+def test_heredoc_data_commands(
+    secrets_module: Any,
+    configured: tuple[str, ...],
+    command: str,
+    blocked: bool,  # noqa: FBT001
+) -> None:
+    """Verify only the inert heredoc text of a listed command is skipped."""
+    cfg = replace(_cfg(), heredoc_data_commands=configured)
+
+    decision = secrets_module.evaluate(_bash(command), cfg)
+
+    assert (decision is not None) is blocked
 
 
 def _conditions_cfg() -> Any:

@@ -56,8 +56,8 @@ class Config:
     exempt_paths: tuple[str, ...] = ()
     # Hosts protect-remote lets through without a prompt. Global layer only.
     trusted_remote_hosts: tuple[str, ...] = ()
-    # Commands whose heredoc body branch-protection reads as data rather than
-    # as shell. Global layer only.
+    # Commands whose heredoc body branch-protection and protect-secrets read as
+    # data rather than as shell. Global layer only.
     heredoc_data_commands: tuple[str, ...] = ()
 
     def option[T: (str, int, bool, tuple[str, ...])](
