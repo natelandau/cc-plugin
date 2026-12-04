@@ -653,13 +653,10 @@ CASES: tuple[Case, ...] = (
         expect_exit=2,
         stderr_contains=("Cannot modify files",),
     ),
-    # Safety: sed -i stays declined even on a gitignored file -- its write target
-    # can't be confined positionally, same reason the /tmp carve-out excludes it.
     Case(
-        id="sed -i on gitignored file on master blocked",
+        id="sed -i on gitignored file on master allowed",
         make_payload=lambda r: _bash("sed -i 's/a/b/' notes.ignored", cwd=r["master"]),
-        expect_exit=2,
-        stderr_contains=("Cannot modify files",),
+        expect_exit=0,
     ),
     # === Quote-aware parsing: a `>`/`&&`/`;`/`|` inside quotes is DATA, not a
     # redirect or clause operator, so a read-only command carrying one in a
@@ -1447,6 +1444,52 @@ CASES: tuple[Case, ...] = (
             "sed --in-place=.bak 's/a/b/' foo.py",
             "perl -pi -e 's/a/b/' foo.py",
             "perl -0777pi -e 's/a/b/' foo.py",
+        )
+    ),
+    # === A `sed -i` is judged by the files it edits, not by the shell's cwd,
+    # including a file named through a variable the command itself set. ===
+    *(
+        Case(
+            id=f"sed -i into a feature-branch repo from master allowed: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["master"]),
+            expect_exit=0,
+        )
+        for cmd in (
+            "sed -i 's/a/b/' {feat}/foo.py",
+            "sed -i.bak -e s/a/b/ -e s/c/d/ {feat}/foo.py",
+            "sed -n --in-place --expression=s/a/b/p {feat}/foo.py",
+            "f={feat}/foo.py; sed -i 's/^x$/y/' $f && grep -n x $f",
+            'f={feat}/foo.py; sed -i s/a/b/ "${{f}}"',
+        )
+    ),
+    *(
+        Case(
+            id=f"sed -i into a master repo from a feature branch blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["feat"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "sed -i s/a/b/ {master}/foo.py",
+            "sed -i -e s/a/b/ {feat}/foo.py {master}/foo.py",
+            'f={master}/foo.py; sed -i s/a/b/ "$f"',
+            "f={master}/foo.py; rm $f",
+        )
+    ),
+    # A file the hook cannot read off the command, or a sed spelling it does
+    # not parse, falls back to the cwd's branch.
+    *(
+        Case(
+            id=f"unreadable sed -i target from master blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "sed -i s/a/b/ $UNSET_PATH",
+            "sed -i s/a/b/ {feat}/*/foo.py",
+            "f={feat}/foo.py; [ -n x ] && f=foo.py; sed -i s/a/b/ $f",
+            "sed --bogus -i s/a/b/ {feat}/foo.py",
         )
     ),
     # A write after a compound-command keyword or `!` is still a write.
@@ -2370,6 +2413,15 @@ EXEMPT_CASES: tuple[ExemptCase, ...] = (
     ExemptCase(
         id="unconfinable write from an exempt cwd allowed",
         make_payload=lambda r: _bash("sed -i s/a/b/ foo.py", cwd=r["exempt"]),
+        expect_exit=0,
+    ),
+    ExemptCase(
+        id="sed -i through a variable into the exempt repo from master allowed",
+        make_payload=lambda r: _bash(
+            f"f={r['exempt']}/specs/a.md; sed -i 's/^status: draft$/status: shipped/' $f"
+            ' && grep -n "^status:" $f',
+            cwd=r["master"],
+        ),
         expect_exit=0,
     ),
     ExemptCase(

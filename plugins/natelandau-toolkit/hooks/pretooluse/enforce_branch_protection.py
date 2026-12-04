@@ -24,7 +24,11 @@ A heredoc body is read as commands unless a known data sink consumes it
 further commands whose heredoc is data, such as a CLI that reads a note body
 from stdin, whose prose would otherwise read as writes.
 
-A write whose target cannot be read off the command (`sed -i`, `wget`) is
+A `sed -i` is judged by the files it edits. A variable the command itself
+set to a literal path (`f=/x/a.md; sed -i ... "$f"`) is replayed first, so
+the write is judged by the path the variable holds. A write whose target
+cannot be read off the command (`perl -i`, `wget`, a sed spelling the parser
+does not know) is
 judged by the branch of the effective working directory instead, so it is
 denied on a protected branch regardless of where it might write. An inline
 interpreter program (`python3 -c`, a heredoc) is not judged at all: what it
@@ -584,9 +588,10 @@ _NON_OPERAND_RE = re.compile(
 # args are write targets the exempt-path carve-out can confine. A command
 # outside this set (e.g. `echo`, `cat`) contributes no positional write target;
 # only its redirects do. This set is deliberately the subset whose write targets
-# are plain positional paths -- in-place/output writers like `sed -i`, `perl -i`,
-# `curl -o`, and `wget` are NOT here because their targets can't be read off
-# positionally; `_clause_write_targets` returns None for those (see below) so the
+# are plain positional paths. `sed -i` has its own parser (`_sed_in_place_files`).
+# Other in-place/output writers like `perl -i`, `curl -o`, and `wget` are NOT
+# here because their targets can't be read off positionally;
+# `_clause_write_targets` returns None for those (see below) so the
 # PROTECTED_FILE_MOD_RULES still block them.
 _FILE_MOD_CMDS = frozenset(
     {"rm", "rmdir", "mv", "cp", "touch", "mkdir", "chmod", "chown", "ln", "install", "tee"}
@@ -882,6 +887,122 @@ def _copy_destinations(head: str, words: list[str]) -> list[str] | None:
     return args.destinations if args.parse(words) else None
 
 
+_SED_HEADS = frozenset({"sed", "gsed"})
+# GNU sed's valueless short options, and those that take a value (attached or
+# as the next word). `-i` takes only an attached suffix. BSD's `-I EXT` and
+# `-i EXT` are absent, so a BSD spelling is unparsable and judged by the cwd.
+_SED_FLAG_SHORT = "nrEsuzb"
+_SED_VALUE_SHORT = "efl"
+# Long options mapped to whether they require a value. `--in-place` takes an
+# optional suffix only after `=`. GNU accepts any unambiguous prefix.
+_SED_LONG: dict[str, bool] = {
+    **dict.fromkeys(
+        (
+            "--in-place",
+            "--quiet",
+            "--silent",
+            "--regexp-extended",
+            "--separate",
+            "--unbuffered",
+            "--null-data",
+            "--zero-terminated",
+            "--posix",
+            "--debug",
+            "--sandbox",
+            "--follow-symlinks",
+            "--binary",
+        ),
+        False,
+    ),
+    **dict.fromkeys(("--expression", "--file", "--line-length"), True),
+}
+# An operand holding one of these is expanded by the shell or names a process
+# substitution, so the file it edits cannot be read off the command.
+_SED_UNREADABLE_CHARS = _UNREADABLE_PATH_CHARS | frozenset("<>()")
+
+
+@dataclass(slots=True)
+class _SedArgs:
+    """The parsed arguments of a sed command, read the way GNU sed reads them.
+
+    The first operand is the script unless `-e` or `-f` supplied one; every
+    other operand is a file, rewritten when the command is in-place.
+    """
+
+    in_place: bool = False
+    script_given: bool = False
+    operands: list[str] = field(default_factory=list)
+
+    def parse(self, words: list[str]) -> bool:
+        """Read `words` (the arguments after the command name); return False if unparsable."""
+        options_done = False
+        i = 0
+        while i < len(words):
+            word = words[i]
+            nxt = words[i + 1] if i + 1 < len(words) else None
+            i += 1
+            bare = bash.strip_quotes(word)
+            if options_done or not bare.startswith("-") or bare == "-":
+                self.operands.append(word)
+                continue
+            if bare == "--":
+                options_done = True
+                continue
+            used = self._long(bare, nxt) if bare.startswith("--") else self._short(bare, nxt)
+            if used is None:
+                return False
+            i += used
+        return True
+
+    def _long(self, word: str, nxt: str | None) -> int | None:
+        """Apply one long option; return how many following words it used, or None."""
+        name, eq, _ = word.partition("=")
+        matches = [name] if name in _SED_LONG else [o for o in _SED_LONG if o.startswith(name)]
+        if len(matches) != 1:
+            return None
+        option = matches[0]
+        self.in_place = self.in_place or option == "--in-place"
+        self.script_given = self.script_given or option in ("--expression", "--file")
+        if not _SED_LONG[option] or eq:
+            return 0
+        return 1 if nxt is not None else None
+
+    def _short(self, word: str, nxt: str | None) -> int | None:
+        """Apply one short-option cluster; return how many following words it used, or None."""
+        for j, flag in enumerate(word[1:], start=1):
+            if flag == "i":
+                self.in_place = True
+                return 0  # the rest of the cluster is the backup suffix
+            if flag in _SED_VALUE_SHORT:
+                self.script_given = self.script_given or flag in "ef"
+                if j < len(word) - 1:
+                    return 0  # the value is attached
+                return 1 if nxt is not None else None
+            if flag not in _SED_FLAG_SHORT:
+                return None
+        return 0
+
+    @property
+    def edited_files(self) -> list[str] | None:
+        """Return the files rewritten in place, or None when there are none to read."""
+        files = self.operands if self.script_given else self.operands[1:]
+        if not self.in_place or not files:
+            return None
+        if any(_SED_UNREADABLE_CHARS & set(bash.strip_quotes(path)) for path in files):
+            return None
+        return files
+
+
+def _sed_in_place_files(words: list[str]) -> list[str] | None:
+    """Return the files an in-place sed rewrites, or None to judge it by the cwd.
+
+    None covers an unknown option (such as BSD's `-I EXT`), a sed that is not
+    in-place, no file at all, and a file the shell expands.
+    """
+    args = _SedArgs()
+    return args.edited_files if args.parse(words) else None
+
+
 def _operand_paths(operand: str) -> list[str]:
     """Return the paths an operand may name: itself, plus the paths its substitutions mention.
 
@@ -903,9 +1024,10 @@ def _stage_write_targets(clause: str) -> list[str] | None:
     """Return the file paths a single pipeline stage writes, or None if it can't be confined.
 
     Collects the paths the clause would create or modify: redirect targets
-    (`> path`) and the positional args of a `_FILE_MOD_CMDS` write (`rm a b`,
-    `touch x`). Returns None to mean "this clause performs a write whose target
-    cannot be positively identified" -- a `sed -i`, `perl -i`, `curl -o`,
+    (`> path`), the positional args of a `_FILE_MOD_CMDS` write (`rm a b`,
+    `touch x`), and the files of a `sed -i`. Returns None to mean "this clause
+    performs a write whose target cannot be positively identified" -- a
+    `perl -i`, `curl -o`,
     `wget`, or any other shape the PROTECTED_FILE_MOD_RULES still flag. The
     caller treats None as "fall back to the effective-cwd branch", so an
     unmodeled file-mod can never slip past the guard by pointing a target at an
@@ -963,6 +1085,13 @@ def _stage_write_targets(clause: str) -> list[str] | None:
             for path in _operand_paths(operand)
         )
         return targets
+    if head in _SED_HEADS:
+        sed_files = _sed_in_place_files(
+            [clause[m.start() : m.end()] for m in word_spans[cmd_index + 1 :]]
+        )
+        if sed_files is not None:
+            targets.extend(sed_files)
+            return targets
     # Match the block rules on the full remainder (catches a non-anchored writer
     # anywhere, e.g. `sed -i` even inside `x=$(sed -i ...)`), then, only when the
     # head was actually rewritten by a wrapper/path prefix, on the de-wrapped
@@ -1159,13 +1288,15 @@ def _judge_bash(
 ) -> Decision | None:
     """Return a Decision for a Bash command or a substitution body, else None.
 
-    Drops data heredoc bodies (unless the output can run as code) and
-    unquotes flags, then applies the destructive rules and the
-    protected-branch checks.
+    Drops data heredoc bodies (unless the output can run as code), unquotes
+    flags, and replays the command's own literal assignments so a write
+    through a variable (`f=/x/a.md; sed -i ... $f`) is judged by its real
+    target. Then applies the destructive rules and the protected-branch
+    checks.
     """
     if output_is_data:
         command = bash.drop_data_heredocs(command, extra_sinks=scope.heredoc_data_commands)
-    command = _unquote_flags(command)
+    command = bash.resolve_command(_unquote_flags(command))
     reason = check_destructive(command) or check_protected_branch_delete(command, scope.protected)
     if reason:
         return Decision.blocked(ID, f"{reason}. Run this command outside Claude Code if you must.")
