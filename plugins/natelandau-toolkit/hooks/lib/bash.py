@@ -148,9 +148,22 @@ def _mask_quoted_from(command: str, quote: str) -> tuple[str, str]:
 # False scans them (command substitution / subshell). Innermost frame wins.
 _Context = list[bool]
 
-# Reserved words after which a `[[` is the test keyword (a command position), not
-# a literal argument. Control operators are handled separately by the char check.
-_CMD_POS_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "time", "!"})
+# Words after which the next word is a command: compound-command keywords and
+# the pipeline prefixes `time` and `!`. A `[[` after one is the test keyword,
+# not a literal argument; control operators are handled by the char check.
+_COMMAND_POSITION_WORDS = frozenset(
+    {"if", "then", "elif", "else", "while", "until", "do", "time", "!"}
+)
+
+
+def is_command_prefix(word: str) -> bool:
+    """Return whether `word` precedes a clause's command rather than being it.
+
+    Call it while walking to a clause's real command name: an environment
+    assignment (`FOO=1`) or a compound-command keyword (`do`, `then`, `!`)
+    is skipped, so `for x in a; do rm x` reads as `rm`.
+    """
+    return word in _COMMAND_POSITION_WORDS or _ENV_ASSIGN_WORD.match(word) is not None
 
 
 def _at_command_position(masked: str, i: int) -> bool:
@@ -169,7 +182,7 @@ def _at_command_position(masked: str, i: int) -> bool:
     k = j
     while k >= 0 and masked[k] not in " \t;&|(){\n":
         k -= 1
-    return masked[k + 1 : j + 1] in _CMD_POS_WORDS
+    return masked[k + 1 : j + 1] in _COMMAND_POSITION_WORDS
 
 
 def _open_context_token(masked: str, i: int, stack: _Context) -> int:
@@ -422,9 +435,38 @@ _MAX_EXPANSION_CHARS = 64 * 1024
 # there -- so a command of a few tens of kB stalls the hook for tens of seconds.
 _REBOUND_NAME = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\+?=")
 
-# Builtins that write a name without an `=` anywhere. Their operands are not
-# worth parsing precisely, so any name in such a clause is forgotten.
-_NAME_WRITING_BUILTIN = re.compile(r"(?:^|[\s;&|(){])(?:unset|read|mapfile|readarray)(?![\w-])")
+# Builtins and keywords that write a name without an `=` beside it: a loop
+# variable, `getopts`, `let`, and arithmetic (`(( S = 1 ))`). Their operands
+# are not worth parsing precisely, so any name in such a clause is forgotten.
+_NAME_WRITING_BUILTIN = re.compile(
+    r"(?:^|[\s;&|(){])(?:unset|read|mapfile|readarray|getopts|for|select|let)(?![\w-])|\(\("
+)
+# `printf -v NAME` and `wait -p NAME` write a name only with that flag, so
+# printing a variable does not forget it. Two separate searches keep the scan
+# linear; a lookahead from each `printf` to its flag is quadratic on long lines.
+_FLAG_WRITING_BUILTIN = re.compile(r"(?:^|[\s;&|(){])(?:printf|wait)(?![\w-])")
+# The flag may sit in a cluster (`wait -np NAME`).
+_NAME_WRITING_FLAG = re.compile(r"\s-[A-Za-z]*[vp]")
+
+# Code the hook cannot read: an `eval` string, a sourced file, or a call to a
+# function the command defines. Any of them may rebind any name, so the walk
+# forgets every binding at an `eval`/`source`/`.`, and records none once a
+# function is defined.
+_CODE_RUNNING_BUILTIN = re.compile(r"(?:^|[\s;&|(){])(?:(?:eval|source)(?![\w-])|\.\s)")
+_FUNCTION_DEFINITION = re.compile(
+    r"(?:^|[\s;&|(){])(?:function\s+[^\s(){}]+|[A-Za-z_][\w.:-]*\s*\(\s*\))"
+)
+
+# Compound commands whose body may run zero or many times, or in a subshell,
+# so an assignment inside one tells nothing about the value after it. Each
+# closer maps to the openers it ends.
+_COMPOUND_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
+_COMPOUND_CLOSERS: dict[str, frozenset[str]] = {
+    "fi": frozenset({"if"}),
+    "done": frozenset({"while", "until", "for", "select"}),
+    "esac": frozenset({"case"}),
+}
+_COMPOUND_TOKEN = re.compile(r"[()]|[|&]+|[^\s()|&]+")
 
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -509,9 +551,42 @@ def _rebound_names(clause: str) -> set[str]:
     """
     masked = mask_quoted(clause)
     names = {m.group(1) for m in _REBOUND_NAME.finditer(masked)}
-    if _NAME_WRITING_BUILTIN.search(masked):
+    if _NAME_WRITING_BUILTIN.search(masked) or (
+        _FLAG_WRITING_BUILTIN.search(masked) and _NAME_WRITING_FLAG.search(masked)
+    ):
         names.update(m.group() for m in _BARE_NAME.finditer(masked))
     return names
+
+
+def _track_compound_commands(clause: str, open_commands: list[str]) -> None:
+    """Push the compound commands `clause` opens onto `open_commands`; pop those it closes.
+
+    Call it once per clause, in order, so an assignment is recorded only when
+    no `if`/loop/`case` body or subshell is open around it. A keyword counts
+    only at command position, so `echo done` closes nothing, and the
+    parentheses of a `case` pattern open no subshell.
+    """
+    at_command = True
+    for word in _COMPOUND_TOKEN.findall(mask_quoted(blank_substitutions(clause))):
+        top = open_commands[-1] if open_commands else ""
+        if word in ("(", ")"):
+            if top != "case":
+                if word == "(":
+                    open_commands.append(word)
+                elif top == "(":
+                    open_commands.pop()
+            at_command = word == "("
+        elif word[0] in "|&":
+            at_command = True
+        elif at_command and word in _COMPOUND_OPENERS:
+            open_commands.append(word)
+            at_command = word in ("if", "while", "until")
+        elif at_command and word in _COMPOUND_CLOSERS:
+            if top in _COMPOUND_CLOSERS[word]:
+                open_commands.pop()
+            at_command = False
+        else:
+            at_command = word == "{" or is_command_prefix(word)
 
 
 def binds_name(command: str, name: str) -> bool:
@@ -547,6 +622,8 @@ def _resolved_parts(command: str, pattern: re.Pattern[str]) -> list[tuple[str, s
     parts: list[tuple[str, str]] = []
     split = _split_with_separators(command, pattern)
     budget = _MAX_EXPANSION_CHARS
+    open_commands: list[str] = []
+    function_defined = False
     for position, (separator, clause) in enumerate(split):
         expanded = _expand_refs(clause, values) if values else clause
         budget -= len(expanded) - len(clause)
@@ -555,9 +632,15 @@ def _resolved_parts(command: str, pattern: re.Pattern[str]) -> list[tuple[str, s
             expanded = clause
         parts.append((separator, expanded))
         trailing = split[position + 1][0].strip() if position + 1 < len(split) else ""
+        nested = bool(open_commands)
+        _track_compound_commands(expanded, open_commands)
+        masked = mask_quoted(expanded)
+        function_defined = function_defined or _FUNCTION_DEFINITION.search(masked) is not None
         recorded: tuple[str, str] | None = None
         if (
-            (m := _ASSIGNMENT_HEAD.match(expanded))
+            not nested
+            and not function_defined
+            and (m := _ASSIGNMENT_HEAD.match(expanded))
             and separator.strip() in _UNCONDITIONAL_SEPARATORS
             and trailing not in _SUBSHELL_SEPARATORS
         ):
@@ -566,8 +649,11 @@ def _resolved_parts(command: str, pattern: re.Pattern[str]) -> list[tuple[str, s
                 recorded = (m.group(1), value)
         # Forget first, then record: every other spelling of a binding drops the
         # name, so only the value this pass evaluated itself survives the clause.
-        for name in _rebound_names(expanded):
-            values.pop(name, None)
+        if function_defined or _CODE_RUNNING_BUILTIN.search(masked):
+            values.clear()
+        elif values:
+            for name in _rebound_names(expanded):
+                values.pop(name, None)
         if recorded:
             values[recorded[0]] = recorded[1]
     return parts
@@ -597,6 +683,10 @@ def resolve_assignments(command: str, *, include_pipes: bool = False) -> list[st
       held -- an unrecordable value, an append (`S+=/x`), a keyword-prefixed or
       block-wrapped assignment (`local S=/x`), an `unset`/`read`. A stale
       binding can never outlive the clause that replaced it.
+    - An assignment inside an `if`/loop/`case` body or a subshell records
+      nothing, since it may not run or may not reach the rest of the command.
+      An `eval` or `source` forgets every binding, and once the command
+      defines a function nothing more is recorded.
 
     Args:
         command: The Bash command string to split and resolve.
@@ -616,6 +706,8 @@ def resolve_command(command: str) -> str:
     differ from the input; every operator, quote and run of whitespace is
     preserved, so a pattern written against real command text still matches.
     """
+    if "=" not in command:
+        return command  # nothing can be bound, so nothing can be resolved
     return "".join(
         separator + clause for separator, clause in _resolved_parts(command, _SEQUENCE_SPLIT)
     )
@@ -822,7 +914,7 @@ def _sink_head(consumer_masked: str) -> str:
     """Return the command name of a heredoc consumer, past env assignments and a bare launcher."""
     words = consumer_masked.split()
     i = 0
-    while i < len(words) and _ENV_ASSIGN_WORD.match(words[i]):
+    while i < len(words) and is_command_prefix(words[i]):
         i += 1
     if i < len(words) and words[i] in _SINK_LAUNCHERS:
         i += 1

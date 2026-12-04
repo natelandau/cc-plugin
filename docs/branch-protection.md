@@ -153,12 +153,14 @@ The hook reads the write targets from the command and checks each one:
 | --- | --- |
 | Positional file arguments | `rm`, `rmdir`, `mv`, `cp`, `touch`, `mkdir`, `chmod`, `chown`, `ln`, `install` |
 | Output redirects | `> file`, `>> file`, `2> file`, `2>> file` |
-| In-place and download writers | `sed -i` and `gsed -i` (also `-Ei`, BSD `-I`, `--in-place` and its prefixes such as `--in`), `perl -i` (also `-pi`), `curl -o`/`-O`, `wget`, `tee` |
+| `sed` and `gsed` | Files edited in place (`-i`, `-Ei`, `--in-place` and its prefixes such as `--in`), and files that the script writes with `w FILE` or `s///w FILE` |
+| Other in-place and download writers | BSD `sed -I`, `perl -i` (also `-pi`), `curl -o`/`-O`, `wget`, `tee` |
 | Bulk and in-place writers without a positional target | `truncate`, `dd of=<path>` (except `of=/dev/null`), `find ... -delete`, `xargs rm` |
 
 The command name is read past a leading launcher (`sudo`, `doas`, `env`,
-`command`, `builtin`, `exec`, `nice`, `nohup`, `time`), an absolute path (`/bin/rm`), or a subshell/group opener
-(`( rm ... )`), so these do not slip the rules. Metacharacters inside quotes are
+`command`, `builtin`, `exec`, `nice`, `nohup`, `time`), an absolute path (`/bin/rm`), a subshell/group opener
+(`( rm ... )`), or a shell keyword (`do`, `then`, `else`, `!`), so these do not
+slip the rules. Metacharacters inside quotes are
 treated as data, not syntax, so a quoted program like `awk 'c>=2'` or
 `grep 'a>b'` is not mistaken for a redirect.
 A flag or force refspec written as a whole quoted word (`sed "-i"`,
@@ -178,6 +180,27 @@ operand. The values of options such as `install -m 755` are not paths. If the
 hook cannot parse the options, it checks every operand. The hook also checks
 every operand when the destination contains `$`, a backtick, a glob, or a brace
 list, because the shell changes such a word before the command runs.
+
+For `sed`, the hook reads the script. The files that `sed` edits in place and
+the files that `w FILE` or `s///w FILE` writes are write targets. Thus
+`sed -n '/error/w /tmp/errors.txt' app.log` is allowed on a protected branch. If
+the script runs a shell command (`e`, `s///e`) or comes from a file (`-f`), the
+hook cannot know what it writes. Then it uses the branch of your shell's
+directory.
+
+Before the hook checks a target, it expands the target as the shell does:
+
+- A variable that the same command sets to a literal value. In
+  `f=/path/to/notes.md; sed -i 's/a/b/' "$f"`, the target is `/path/to/notes.md`.
+- A `for` or `select` loop variable. In
+  `for f in /path/to/main-repo/*.py; do sed -i 's/a/b/' "$f"; done`, the hook
+  checks every word of the loop.
+- A glob or a brace list. The hook checks each file that matches and the
+  directory that the glob searches.
+
+If the command can change a variable in a way that the hook cannot read, such as
+`read f`, `eval`, or an assignment inside an `if`, the hook does not use the
+value of the variable.
 
 For every write command, an fd duplication (`2>&1`, `>&2`), an input redirect
 (`< file`, `<<< text`), and an unquoted comment (`# note`) are not operands.
@@ -273,14 +296,14 @@ genuinely intend it.
 ## Known limitation: in-place writers and the cwd
 
 The hook attributes a write to the file's own branch only when it can read the
-target path from the command. For positional writers and redirects, it can. For
-`sed -i`, `perl -i`, `curl -o`, `wget`, `truncate`, `dd of=`, `find -delete`,
-`xargs rm`, and similar, the target is not
-recoverable positionally, so the hook falls back to the branch of your shell's
-working directory.
+target path from the command. For positional writers, redirects, and `sed`, it
+can. For `perl -i`, `curl -o`, `wget`, `truncate`, `dd of=`, `find -delete`,
+`xargs rm`, a `sed` script that runs a command or comes from a file, and similar
+writers, the hook cannot read the target. Then it uses the branch of your
+shell's working directory.
 
-The practical effect: `sed -i ... /path/to/main-repo/file.py` run from a feature
-worktree is allowed, because the hook cannot confine the target and your shell is
+Thus `perl -i -pe 's/a/b/' /path/to/main-repo/file.py` run from a feature
+worktree is allowed, because the hook cannot read the target and your shell is
 not on a protected branch. Use `Edit`/`Write` for changes to a protected repo,
 which are always judged by the file's branch.
 

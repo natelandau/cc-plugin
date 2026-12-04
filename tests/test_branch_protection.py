@@ -653,13 +653,10 @@ CASES: tuple[Case, ...] = (
         expect_exit=2,
         stderr_contains=("Cannot modify files",),
     ),
-    # Safety: sed -i stays declined even on a gitignored file -- its write target
-    # can't be confined positionally, same reason the /tmp carve-out excludes it.
     Case(
-        id="sed -i on gitignored file on master blocked",
+        id="sed -i on gitignored file on master allowed",
         make_payload=lambda r: _bash("sed -i 's/a/b/' notes.ignored", cwd=r["master"]),
-        expect_exit=2,
-        stderr_contains=("Cannot modify files",),
+        expect_exit=0,
     ),
     # === Quote-aware parsing: a `>`/`&&`/`;`/`|` inside quotes is DATA, not a
     # redirect or clause operator, so a read-only command carrying one in a
@@ -1449,6 +1446,121 @@ CASES: tuple[Case, ...] = (
             "perl -0777pi -e 's/a/b/' foo.py",
         )
     ),
+    # === A `sed -i` is judged by the files it edits, not by the shell's cwd,
+    # including a file named through a variable the command itself set. ===
+    *(
+        Case(
+            id=f"sed -i into a feature-branch repo from master allowed: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["master"]),
+            expect_exit=0,
+        )
+        for cmd in (
+            "sed -i 's/a/b/' {feat}/foo.py",
+            "sed -i.bak -e s/a/b/ -e s/c/d/ {feat}/foo.py",
+            "sed -n --in-place --expression=s/a/b/p {feat}/foo.py",
+            "f={feat}/foo.py; sed -i 's/^x$/y/' $f && grep -n x $f",
+            'f={feat}/foo.py; sed -i s/a/b/ "${{f}}"',
+            "( sed -i s/a/b/ {feat}/foo.py )",
+            "sed -i s/a/b/ {feat}/*/foo.py",
+            "rm {feat}/{{a,b}}.py",
+            'for f in {feat}/a {feat}/b; do sed -i s/a/b/ "$f"; done',
+            "for f in {feat}/*; do\n  rm $f\ndone",
+        )
+    ),
+    *(
+        Case(
+            id=f"sed -i into a master repo from a feature branch blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["feat"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "sed -i s/a/b/ {master}/foo.py",
+            "sed -i -e s/a/b/ {feat}/foo.py {master}/foo.py",
+            'f={master}/foo.py; sed -i s/a/b/ "$f"',
+            "f={master}/foo.py; rm $f",
+            # A sibling outside any repo must not decide the repo root's branch.
+            "rm -rf {outside}/scratch {master}",
+            # A loop variable is judged by every word its loop binds.
+            "for f in {master}/*; do sed -i s/a/b/ $f; done",
+            "for f in a b; do rm {master}/$f; done",
+            "for f in {master}/x; do perl -pi -e s/a/b/ $f; done",
+            "for f in $(ls {master}/); do rm $f; done",
+        )
+    ),
+    # A file the hook cannot read off the command, or a sed spelling it does
+    # not parse, falls back to the cwd's branch.
+    *(
+        Case(
+            id=f"unreadable sed -i target from master blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "sed -i s/a/b/ $UNSET_PATH",
+            "f={feat}/foo.py; [ -n x ] && f=foo.py; sed -i s/a/b/ $f",
+            # A loop variable the body also rebinds may hold any value.
+            "for f in {feat}/x; do sed -i s/a/b/ $f; read f; done",
+            "sed --bogus -i s/a/b/ {feat}/foo.py",
+        )
+    ),
+    # A write after a compound-command keyword or `!` is still a write.
+    *(
+        Case(
+            id=f"write after a shell keyword on master blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd, cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "for x in 1; do rm foo.py; done",
+            "if true; then rm foo.py; fi",
+            "if false; then :; else touch foo.py; fi",
+            "while false; do touch foo.py; done",
+            "! rm foo.py",
+        )
+    ),
+    # A sed script that writes a file is judged by that file, and one that
+    # runs a command (or comes from a script file) by the cwd.
+    *(
+        Case(
+            id=f"sed script that writes on master blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd, cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "sed -i 's/a/b/w foo.py' /private/tmp/x.txt",
+            "sed -i '/x/w foo.py' /private/tmp/x.txt",
+            "sed -i '1e touch foo.py' /private/tmp/x.txt",
+            "sed -i 's/a/b/e' /private/tmp/x.txt",
+            "sed -i -f edit.sed /private/tmp/x.txt",
+            "sed 's/a/b/w foo.py' /private/tmp/x.txt",
+            "sed -n -e p -e 'w foo.py' /private/tmp/x.txt",
+        )
+    ),
+    Case(
+        id="sed script writing outside the repo on master allowed",
+        make_payload=lambda r: _bash("sed 's/a/b/w /private/tmp/out' foo.py", cwd=r["master"]),
+        expect_exit=0,
+    ),
+    # A glob or brace list is judged by every repo it reaches, not by the
+    # directory above them.
+    *(
+        Case(
+            id=f"write spanning repos through {kind} blocked",
+            make_payload=lambda r, cmd=cmd: _bash(
+                cmd.format(root=Path(r["master"]).parent), cwd=r["outside"]
+            ),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for kind, cmd in (
+            ("a glob", "sed -i s/a/b/ {root}/*/.gitignore"),
+            ("a brace list", "rm {root}/{{feat_repo,master_repo}}/foo.py"),
+        )
+    ),
     # A perl `-M` module name that contains an `i` is not an in-place flag.
     Case(
         id="perl -MList::Util read on master allowed",
@@ -2190,6 +2302,52 @@ def test_command_index_known_gap_launcher_flag_value(hooks_dir: Path) -> None:
     assert spans[m._command_index(spans)].group() == "bob"
 
 
+@pytest.mark.parametrize(
+    ("script", "written"),
+    [
+        # Read-only scripts write nothing, whatever letters their text holds.
+        *(
+            (script, [])
+            for script in (
+                "1,80p",
+                "/start/,/end/p",
+                "s/a/b/g",
+                "s|a|b|",
+                r"s/a\/b/c/",
+                "s/w/e/",
+                "/w/d",
+                "y/abc/xyz/",
+                r":loop;N;$!bloop;s/\n/ /g",
+                "/foo/{n;p}",
+                "0,/re/s//x/",
+                "/x/,+3d",
+                "1!G;h;$!d",
+                "a\\\ntext",
+                "$a end",
+                "#n\np",
+                "r other.txt",
+            )
+        ),
+        ("w out.txt", ["out.txt"]),
+        ("/x/w /repo/a.py", ["/repo/a.py"]),
+        ("s/a/b/w foo.py", ["foo.py"]),
+        ("s/a/b/gw foo.py", ["foo.py"]),
+        ("p;W a\np", ["a"]),
+        # A script that runs a command, or cannot be read, has unknown writes.
+        ("1e touch x", None),
+        ("s/a/b/e", None),
+        ("s/a/b", None),
+        ("/unterminated", None),
+        ("k", None),
+    ],
+)
+def test_sed_script_written_files(hooks_dir: Path, script: str, written: list[str] | None) -> None:
+    """Verify a sed script yields the files it writes, or None when they cannot be known."""
+    m = _load_hook(hooks_dir)
+
+    assert m._SedScript(script).written_files() == written
+
+
 def test_target_protected_branch(hooks_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify _target_protected_branch flags only tracked targets in a protected repo."""
     # The predicate returns the offending branch name when a write is NOT exempt,
@@ -2207,11 +2365,11 @@ def test_target_protected_branch(hooks_dir: Path, monkeypatch: pytest.MonkeyPatc
         parts = Path(path)
         return parts.suffix == ".ignored" or "ignored_dir" in parts.parts
 
-    def fake_branch_at_path(path: str) -> str:
+    def fake_branch_at(_scope: object, path: str) -> str:
         return "master" if path.startswith("/repo") else ""
 
     monkeypatch.setattr(m, "_is_git_ignored", fake_is_git_ignored)
-    monkeypatch.setattr(m, "get_branch_at_path", fake_branch_at_path)
+    monkeypatch.setattr(m.Scope, "branch_at", fake_branch_at)
     base = "/repo"
     # No exempt roots: these cases are about the branch/gitignore predicate,
     # and the exemption has its own suite.
@@ -2354,6 +2512,15 @@ EXEMPT_CASES: tuple[ExemptCase, ...] = (
     ExemptCase(
         id="unconfinable write from an exempt cwd allowed",
         make_payload=lambda r: _bash("sed -i s/a/b/ foo.py", cwd=r["exempt"]),
+        expect_exit=0,
+    ),
+    ExemptCase(
+        id="sed -i through a variable into the exempt repo from master allowed",
+        make_payload=lambda r: _bash(
+            f"f={r['exempt']}/specs/a.md; sed -i 's/^status: draft$/status: shipped/' $f"
+            ' && grep -n "^status:" $f',
+            cwd=r["master"],
+        ),
         expect_exit=0,
     ),
     ExemptCase(

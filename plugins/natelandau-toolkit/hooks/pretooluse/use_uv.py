@@ -29,7 +29,6 @@ there is nothing to key on) the nudge always fires.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -48,8 +47,6 @@ _DIRECT_SUGGESTIONS = {
     "ruff": "uv run ruff",
 }
 
-_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
 # Number of tokens needed to recognize a `pip install ...` invocation.
 _PIP_INSTALL_MIN_TOKENS = 2
 
@@ -61,7 +58,7 @@ def _leading_tokens(clause: str) -> list[str]:
     check sees the real command rather than the env assignment.
     """
     tokens = clause.strip().split()
-    while tokens and _ENV_ASSIGN.match(tokens[0]):
+    while tokens and bash.is_command_prefix(tokens[0]):
         tokens.pop(0)
     return tokens
 

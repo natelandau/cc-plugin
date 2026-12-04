@@ -270,6 +270,13 @@ _RESOLVED_CASES: tuple[tuple[str, list[str]], ...] = (
     ("S=/tmp/a; S=/tmp/b; rm -rf $S", ["S=/tmp/a", "S=/tmp/b", "rm -rf /tmp/b"]),
     # An empty assignment is a real value: `$S/out` is `/out`, not a temp path.
     ("S=; rm -rf $S/out", ["S=", "rm -rf /out"]),
+    # Printing a variable does not rebind it; only `printf -v` does.
+    ("S=/tmp/w; printf '%s' $S; rm -rf $S", ["S=/tmp/w", "printf '%s' /tmp/w", "rm -rf /tmp/w"]),
+    # A closed compound command leaves later assignments trusted.
+    (
+        "for x in a; do echo $x; done\nS=/tmp/w\nrm -rf $S",
+        ["for x in a", "do echo $x", "done", "S=/tmp/w", "rm -rf /tmp/w"],
+    ),
     # An unrelated environment prefix forgets only the name it sets.
     (
         "S=/tmp/w; FOO=1 make; rm -rf $S/out",
@@ -308,6 +315,25 @@ _UNRESOLVED_CASES: tuple[tuple[str, str], ...] = (
     ("S=/tmp/w; { S=/other; }; rm -rf $S", "rm -rf $S"),
     ("S=/tmp/w; unset S; rm -rf $S", "rm -rf $S"),
     ("S=/tmp/w; read S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; getopts ab S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; printf -v S %s /other; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; wait -n -p S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; wait -np S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; let S=1; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; (( S = 1 )); rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; for S in /a /b; do rm -rf $S", "do rm -rf $S"),
+    ("S=/tmp/w; select S in /a; do rm -rf $S", "do rm -rf $S"),
+    # Code the hook cannot read may rebind any name.
+    ("S=/tmp/w; eval 'S=/other'; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; source ./env.sh; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; . ./env.sh; rm -rf $S", "rm -rf $S"),
+    ("g() { S=/other; }; S=/tmp/w; g; rm -rf $S", "rm -rf $S"),
+    # An assignment in a body that may not run, or runs in a subshell, binds
+    # nothing the rest of the command can rely on.
+    ("S=/other\nif false; then\nS=/tmp/w\nfi\nrm -rf $S", "rm -rf $S"),
+    ("S=/other\nwhile false; do\nS=/tmp/w\ndone\nrm -rf $S", "rm -rf $S"),
+    ("S=/other\ncase x in\ny) :;;\n*)\nS=/tmp/w;;\nesac\nrm -rf $S", "rm -rf $S"),
+    ("S=/other\n(\nS=/tmp/w\n)\nrm -rf $S", "rm -rf $S"),
     # A value carrying shell syntax is not recorded: substituting it would put
     # that syntax into a clause the caller re-tokenizes.
     ("S='a; b'; rm -rf $S", "rm -rf $S"),
@@ -604,6 +630,8 @@ def test_scrub_message_args_ignores_heredoc_operator_inside_message_body(
         # A data body goes; the opening line and the delimiter stay.
         ("cat > f <<'EOF'\nrm x\nEOF", (), False),
         ("cat <<EOF > f\nrm x\nEOF", (), False),
+        ("if true; then cat > f <<'EOF'\nrm x\nEOF\nfi", (), False),
+        ("while true; do cat > f <<'EOF'\nrm x\nEOF\ndone", (), False),
         # A body a shell runs, or one with a live substitution, stays.
         ("bash <<'EOF'\nrm x\nEOF", (), True),
         ("cat > s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", (), True),

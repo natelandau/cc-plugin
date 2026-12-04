@@ -95,6 +95,8 @@ def test_bad_entry_leaves_neighbors_intact(remote_hosts: ModuleType) -> None:
         ("sudo ssh nas", ("nas",), ""),
         ("env FOO=1 ssh nas", ("nas",), ""),
         ("FOO=1 ssh nas", ("nas",), ""),
+        ("then ssh nas", ("nas",), ""),
+        ("! ssh nas", ("nas",), ""),
         ("/usr/bin/ssh nas", ("nas",), ""),
         ("  ssh nas  ", ("nas",), ""),
         ("autossh -M 0 nas", ("nas",), ""),
