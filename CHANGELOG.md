@@ -1,3 +1,9 @@
+## v0.30.1 (2026-12-04)
+
+### Fix
+
+- **hooks**: judge sed, loop, and glob writes by target (#27)
+
 ## v0.30.0 (2026-12-03)
 
 ### Feat
