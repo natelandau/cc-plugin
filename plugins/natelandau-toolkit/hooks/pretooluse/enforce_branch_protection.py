@@ -612,7 +612,8 @@ def _command_index(word_spans: list[re.Match[str]]) -> int:
     """Return the word-span index of a clause's real executable, past wrappers.
 
     Skips leading `NAME=value` env-assignments, subshell/group openers (`(`/`{`
-    as their own token), and command launchers (`sudo`, `env`, ...) plus a
+    as their own token), compound-command keywords and pipeline prefixes
+    (`do`, `then`, `!`), and command launchers (`sudo`, `env`, ...) plus a
     launcher's own flags, so the executable in `( FOO=bar sudo rm )` resolves to
     the `rm` token. Returns `len(word_spans)` when no command remains (e.g. a
     bare `env`). A launcher flag that takes a separate value (`sudo -u bob`) is a
@@ -622,7 +623,7 @@ def _command_index(word_spans: list[re.Match[str]]) -> int:
     n = len(word_spans)
     while i < n:
         token = word_spans[i].group()
-        if _ENV_ASSIGN.match(token) or token in ("(", "{"):
+        if _ENV_ASSIGN.match(token) or token in ("(", "{") or token in bash.COMMAND_POSITION_WORDS:
             i += 1
             continue
         if token.lstrip("\\").rsplit("/", 1)[-1] in _CMD_WRAPPERS:

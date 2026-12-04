@@ -1449,6 +1449,22 @@ CASES: tuple[Case, ...] = (
             "perl -0777pi -e 's/a/b/' foo.py",
         )
     ),
+    # A write after a compound-command keyword or `!` is still a write.
+    *(
+        Case(
+            id=f"write after a shell keyword on master blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd, cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "for x in 1; do rm foo.py; done",
+            "if true; then rm foo.py; fi",
+            "if false; then :; else touch foo.py; fi",
+            "while false; do touch foo.py; done",
+            "! rm foo.py",
+        )
+    ),
     # A perl `-M` module name that contains an `i` is not an in-place flag.
     Case(
         id="perl -MList::Util read on master allowed",
