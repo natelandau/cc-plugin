@@ -1461,6 +1461,10 @@ CASES: tuple[Case, ...] = (
             "f={feat}/foo.py; sed -i 's/^x$/y/' $f && grep -n x $f",
             'f={feat}/foo.py; sed -i s/a/b/ "${{f}}"',
             "( sed -i s/a/b/ {feat}/foo.py )",
+            "sed -i s/a/b/ {feat}/*/foo.py",
+            "rm {feat}/{{a,b}}.py",
+            'for f in {feat}/a {feat}/b; do sed -i s/a/b/ "$f"; done',
+            "for f in {feat}/*; do\n  rm $f\ndone",
         )
     ),
     *(
@@ -1477,6 +1481,11 @@ CASES: tuple[Case, ...] = (
             "f={master}/foo.py; rm $f",
             # A sibling outside any repo must not decide the repo root's branch.
             "rm -rf {outside}/scratch {master}",
+            # A loop variable is judged by every word its loop binds.
+            "for f in {master}/*; do sed -i s/a/b/ $f; done",
+            "for f in a b; do rm {master}/$f; done",
+            "for f in {master}/x; do perl -pi -e s/a/b/ $f; done",
+            "for f in $(ls {master}/); do rm $f; done",
         )
     ),
     # A file the hook cannot read off the command, or a sed spelling it does
@@ -1490,8 +1499,9 @@ CASES: tuple[Case, ...] = (
         )
         for cmd in (
             "sed -i s/a/b/ $UNSET_PATH",
-            "sed -i s/a/b/ {feat}/*/foo.py",
             "f={feat}/foo.py; [ -n x ] && f=foo.py; sed -i s/a/b/ $f",
+            # A loop variable the body also rebinds may hold any value.
+            "for f in {feat}/x; do sed -i s/a/b/ $f; read f; done",
             "sed --bogus -i s/a/b/ {feat}/foo.py",
         )
     ),
@@ -1509,6 +1519,22 @@ CASES: tuple[Case, ...] = (
             "if false; then :; else touch foo.py; fi",
             "while false; do touch foo.py; done",
             "! rm foo.py",
+        )
+    ),
+    # A glob or brace list is judged by every repo it reaches, not by the
+    # directory above them.
+    *(
+        Case(
+            id=f"write spanning repos through {kind} blocked",
+            make_payload=lambda r, cmd=cmd: _bash(
+                cmd.format(root=Path(r["master"]).parent), cwd=r["outside"]
+            ),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for kind, cmd in (
+            ("a glob", "sed -i s/a/b/ {root}/*/.gitignore"),
+            ("a brace list", "rm {root}/{{feat_repo,master_repo}}/foo.py"),
         )
     ),
     # A perl `-M` module name that contains an `i` is not an in-place flag.

@@ -44,6 +44,7 @@ runs on.
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import os
 import re
 import subprocess
@@ -105,6 +106,11 @@ class Scope:
     protected: ProtectedBranches
     heredoc_data_commands: bash.DataSinks
     _branch_by_dir: dict[Path, str] = field(default_factory=dict)
+    # Every word a `for`/`select` loop in the command binds its variable to.
+    loop_words: dict[str, list[str]] = field(default_factory=dict)
+    # Loop variables some other clause of the command also binds (`read f`), so
+    # a reference may hold a value no loop word names.
+    rebound_loop_names: set[str] = field(default_factory=set)
 
     def branch_at(self, path: str) -> str:
         """Return the branch at `path`, running git once per directory per event.
@@ -961,9 +967,10 @@ _SED_LONG: dict[str, bool] = {
     ),
     **dict.fromkeys(("--expression", "--file", "--line-length"), True),
 }
-# An operand holding one of these is expanded by the shell or names a process
-# substitution, so the file it edits cannot be read off the command.
-_SED_UNREADABLE_CHARS = _UNREADABLE_PATH_CHARS | frozenset("<>()")
+# An operand holding one of these is a command or process substitution, whose
+# output the hook cannot know. A variable, glob, or brace list is left to
+# `_expand_target`.
+_SED_UNREADABLE_CHARS = frozenset("`<>()")
 
 
 @dataclass(slots=True)
@@ -1265,23 +1272,180 @@ def _git_clause_decision(command: str, clause: str, eff_cwd: str, scope: Scope) 
     return _git_op_decision(command=command, clause=clause, repo_dir=repo_dir, branch=branch)
 
 
+# The header of a `for`/`select` loop that iterates over listed words.
+_LOOP_HEADER_RE = re.compile(
+    r"^\s*(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]*)\s+in(?:\s+(.*))?$", re.DOTALL
+)
+# A plain variable reference, braced or bare.
+_PLAIN_VAR_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# The most paths one write target may expand to. Past it the rest are not
+# judged one by one; the directory a glob searches is still judged.
+_MAX_EXPANDED_TARGETS = 1000
+# The first brace list with a top-level comma, innermost first: `{a,b}`.
+_BRACE_LIST_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_GLOB_CHARS = frozenset("*?[")
+
+
+def _loop_binding(clause: str) -> tuple[str, list[str]] | None:
+    """Return the variable a `for`/`select` header binds and the paths its words may name.
+
+    A word holding a command substitution contributes the path-like words in
+    its body, as `_operand_paths` reads them, since its output is unknown.
+    """
+    m = _LOOP_HEADER_RE.match(clause)
+    if m is None:
+        return None
+    rest = m.group(2) or ""
+    masked = bash.mask_quoted(bash.blank_substitutions(rest))
+    words = [rest[span.start() : span.end()] for span in re.finditer(r"\S+", masked)]
+    return m.group(1), [path for word in words for path in _operand_paths(word)]
+
+
+def _expand_loop_refs(target: str, loop_words: dict[str, list[str]]) -> list[str]:
+    """Return `target` with each loop variable it references replaced by every word the loop binds."""
+    names = list(
+        dict.fromkeys(
+            name
+            for m in _PLAIN_VAR_REF.finditer(target)
+            if (name := m.group(1) or m.group(2)) in loop_words
+        )
+    )
+    if not names:
+        return []
+    bare = bash.strip_quotes(target)
+    return [
+        _substitute_refs(
+            bare, dict(zip(names, (bash.strip_quotes(w) for w in combination), strict=True))
+        )
+        for combination in itertools.islice(
+            itertools.product(*(loop_words[name] for name in names)), _MAX_EXPANDED_TARGETS
+        )
+    ]
+
+
+def _substitute_refs(text: str, values: dict[str, str]) -> str:
+    """Return `text` with each `$NAME`/`${NAME}` found in `values` replaced by its value."""
+    return _PLAIN_VAR_REF.sub(lambda m: values.get(m.group(1) or m.group(2), m.group()), text)
+
+
+def _expand_braces(word: str) -> list[str]:
+    """Return the words a brace list (`a/{b,c}`) expands to, up to the expansion limit."""
+    words = [word]
+    expanded: list[str] = []
+    while words and len(expanded) < _MAX_EXPANDED_TARGETS:
+        current = words.pop()
+        m = _BRACE_LIST_RE.search(current)
+        if m is None:
+            expanded.append(current)
+            continue
+        head, tail = current[: m.start()], current[m.end() :]
+        words.extend(head + part + tail for part in m.group(1).split(","))
+    return expanded
+
+
+def _expand_glob(pattern: str, cwd: str) -> list[str]:
+    """Return the paths a glob matches plus the directory it searches.
+
+    The searched directory stands in for matches past the limit and for a
+    pattern that matches nothing yet.
+    """
+    path = expand_user(pattern)
+    if not path.is_absolute():
+        if not cwd:
+            return [pattern]
+        path = Path(cwd) / path
+    fixed = Path(path.anchor)
+    for part in path.parts[1:]:
+        if _GLOB_CHARS & set(part):
+            break
+        fixed /= part
+    matches = itertools.islice(fixed.glob(str(path.relative_to(fixed))), _MAX_EXPANDED_TARGETS)
+    return [str(fixed), *map(str, matches)]
+
+
+def _only_loop_refs(target: str, scope: Scope) -> bool:
+    """Return whether every variable `target` references is bound by loop headers alone."""
+    names = [m.group(1) or m.group(2) for m in _PLAIN_VAR_REF.finditer(target)]
+    return (
+        bool(names)
+        and "$" not in _PLAIN_VAR_REF.sub("", target)
+        and all(name in scope.loop_words and name not in scope.rebound_loop_names for name in names)
+    )
+
+
+def _expand_target(target: str, cwd: str, scope: Scope) -> list[str]:
+    """Return every path a write target may name once the shell expands it.
+
+    A loop variable becomes each word its loop binds, then brace lists and
+    globs expand against the filesystem. The target as written is kept too,
+    unless loop words alone can fill its references, so a name the command
+    rebinds some other way is still judged as written.
+    """
+    expansions = _expand_loop_refs(target, scope.loop_words)
+    candidates = (
+        expansions if expansions and _only_loop_refs(target, scope) else [target, *expansions]
+    )
+    paths: list[str] = []
+    for candidate in candidates:
+        bare = bash.strip_quotes(candidate)
+        if "{" not in bare and not _GLOB_CHARS & set(bare):
+            paths.append(candidate)
+            continue
+        for word in _expand_braces(bare):
+            paths.extend(_expand_glob(word, cwd) if _GLOB_CHARS & set(word) else [word])
+    return list(dict.fromkeys(paths))
+
+
+def _loop_reference_words(clause: str, loop_words: dict[str, list[str]]) -> list[str]:
+    """Return the words of `clause` that reference a loop variable."""
+    return [
+        word
+        for word in clause.split()
+        if any((m.group(1) or m.group(2)) in loop_words for m in _PLAIN_VAR_REF.finditer(word))
+    ]
+
+
+def _record_loop_rebinds(command: str, scope: Scope) -> None:
+    """Note each loop variable that a clause other than a loop header also binds.
+
+    Scanned over the whole command up front: a loop body runs more than once,
+    so a rebinding after the write (`do rm $f; read f; done`) still reaches it.
+    """
+    clauses = bash.split_clauses(command, include_pipes=True)
+    names = {binding[0] for clause in clauses if (binding := _loop_binding(clause))}
+    scope.rebound_loop_names.update(
+        name
+        for clause in clauses
+        if _loop_binding(clause) is None
+        for name in names
+        if bash.binds_name(clause, name)
+    )
+
+
 def _file_clause_decision(clause: str, eff_cwd: str, scope: Scope) -> Decision | None:
     """Return a deny Decision for a file-modifying clause on a protected branch, else None.
 
-    Each confinable write target is judged by the branch of its own resolved
-    location (relative paths resolve against the effective cwd). A write whose
-    target can't be read positionally falls back to the effective-cwd branch.
+    Each confinable write target is judged by the branch of every path it may
+    expand to (relative paths resolve against the effective cwd). A write
+    whose target can't be read positionally falls back to the effective-cwd
+    branch, and to every loop word it references (`do perl -i ... $f`).
     """
     targets = _clause_write_targets(clause)
     if targets is None:
-        if scope.exempt.contains(eff_cwd):
-            return None
-        branch = get_branch_at_path(eff_cwd) if eff_cwd else ""
-        return _deny_file_mod(branch) if branch in scope.protected else None
+        if not scope.exempt.contains(eff_cwd):
+            branch = get_branch_at_path(eff_cwd) if eff_cwd else ""
+            if branch in scope.protected:
+                return _deny_file_mod(branch)
+        targets = [
+            path
+            for word in _loop_reference_words(clause, scope.loop_words)
+            for path in _expand_loop_refs(word, scope.loop_words)
+        ]
     for target in targets:
-        branch = _target_protected_branch(target, eff_cwd, scope)
-        if branch:
-            return _deny_file_mod(branch)
+        for path in _expand_target(target, eff_cwd, scope):
+            branch = _target_protected_branch(path, eff_cwd, scope)
+            if branch:
+                return _deny_file_mod(branch)
     return None
 
 
@@ -1359,6 +1523,9 @@ def _evaluate_bash(command: str, cwd: str, scope: Scope, *, depth: int = 0) -> D
         clause = raw_clause.strip()
         if not clause:
             continue
+        if binding := _loop_binding(clause):
+            name, words = binding
+            scope.loop_words.setdefault(name, []).extend(words)
         decisions: list[Decision | None] = []
         if depth < _MAX_SUBSTITUTION_DEPTH:
             output_is_data = _output_is_data(clause)
@@ -1405,6 +1572,7 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     command: str = bash.join_continuations((event.get("tool_input") or {}).get("command", ""))
     cwd: str = event.get("cwd", "")
 
+    _record_loop_rebinds(command, scope)
     decision = _judge_bash(command, cwd, scope)
     if decision is not None:
         return decision
