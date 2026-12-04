@@ -24,9 +24,12 @@ A heredoc body is read as commands unless a known data sink consumes it
 further commands whose heredoc is data, such as a CLI that reads a note body
 from stdin, whose prose would otherwise read as writes.
 
-A `sed -i` is judged by the files it edits. A variable the command itself
-set to a literal path (`f=/x/a.md; sed -i ... "$f"`) is replayed first, so
-the write is judged by the path the variable holds. A write whose target
+A `sed` is judged by the files it edits in place and the files its script
+writes (`w FILE`, `s///w FILE`). A variable the command itself set to a
+literal path (`f=/x/a.md; sed -i ... "$f"`) is replayed first, and a loop
+variable, glob, or brace list expands to every path it may reach, so the
+write is judged by the paths the shell would touch. A sed script that runs
+a command (`e`) or comes from a script file is judged by the cwd. A write whose target
 cannot be read off the command (`perl -i`, `wget`, a sed spelling the parser
 does not know) is judged by the branch of the effective working directory
 instead, so it is denied on a protected branch regardless of where it might write. An inline
@@ -47,6 +50,7 @@ import fnmatch
 import itertools
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -614,7 +618,7 @@ _NON_OPERAND_RE = re.compile(
 # args are write targets the exempt-path carve-out can confine. A command
 # outside this set (e.g. `echo`, `cat`) contributes no positional write target;
 # only its redirects do. This set is deliberately the subset whose write targets
-# are plain positional paths. `sed -i` has its own parser (`_sed_in_place_files`).
+# are plain positional paths. `sed` has its own parser (`_SedArgs`).
 # Other in-place/output writers like `perl -i`, `curl -o`, and `wget` are NOT
 # here because their targets can't be read off positionally;
 # `_stage_write_targets` returns None for those (see below) so the
@@ -973,6 +977,140 @@ _SED_LONG: dict[str, bool] = {
 _SED_UNREADABLE_CHARS = frozenset("`<>()")
 
 
+# sed commands that take no argument; those with a numeric argument; and those
+# whose argument (a label or version) ends at `;` or a newline, or (a file to
+# read) at a newline.
+_SED_PLAIN_COMMANDS = frozenset("=dDgGhHnNpPxzF{}")
+_SED_NUMBER_COMMANDS = frozenset("qQlL")
+_SED_LABEL_COMMANDS = frozenset("bTt:v")
+_SED_READ_COMMANDS = frozenset("rR")
+# Flags an `s` command may carry before an optional `w FILE`; `e` runs the
+# pattern space as a shell command.
+_SED_S_FLAGS = frozenset("gpiImM0123456789")
+
+
+class _SedScript:
+    """A cursor over one sed script that collects the files the script writes.
+
+    Read the script the way GNU sed does, command by command, so a `w FILE`
+    is told apart from a `w` inside a regex or replacement.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.i = 0
+        self.written: list[str] = []
+
+    def written_files(self) -> list[str] | None:
+        """Return the files the script writes, or None if it runs a command or is unreadable."""
+        while self.i < len(self.text):
+            if not self._command():
+                return None
+        return self.written
+
+    def _peek(self) -> str:
+        return self.text[self.i] if self.i < len(self.text) else ""
+
+    def _skip(self, chars: str) -> None:
+        while self._peek() and self._peek() in chars:
+            self.i += 1
+
+    def _to(self, terminators: str) -> str:
+        """Advance to the first of `terminators` (or the end) and return the text passed."""
+        start = self.i
+        while self._peek() and self._peek() not in terminators:
+            self.i += 1
+        return self.text[start : self.i]
+
+    def _delimited(self) -> bool:
+        """Advance past one delimited part whose delimiter was just passed; False if unterminated."""
+        delimiter = self.text[self.i - 1]
+        while self._peek():
+            char = self._peek()
+            self.i += 2 if char == "\\" else 1
+            if char == delimiter:
+                return True
+        return False
+
+    def _address(self) -> bool:
+        """Advance past an address (`3`, `$`, `1~2`, `/re/I`, `a,b`, `a,+3`); False if unterminated."""
+        for _ in range(2):
+            char = self._peek()
+            if char.isdigit():
+                self._skip("0123456789~")
+            elif char == "$":
+                self.i += 1
+            elif char in ("/", "\\"):
+                self.i += 1 if char == "/" else 2
+                if not self._delimited():
+                    return False
+                self._skip("IM")
+            if self._peek() != ",":
+                return True
+            self.i += 1
+            if self._peek() in ("+", "~"):
+                self._skip("+~0123456789")
+                return True
+        return True
+
+    def _command(self) -> bool:
+        """Advance past one command; return False if it runs a command or cannot be read."""
+        if self._peek() in " \t\n;!":
+            self.i += 1
+            return True
+        if self._peek() == "#":
+            self._to("\n")
+            return True
+        if not self._address():
+            return False
+        self._skip(" \t!")
+        command = self._peek()
+        self.i += 1
+        if command in ("s", "y"):
+            return self._transform(command)
+        return self._argument(command)
+
+    def _argument(self, command: str) -> bool:
+        """Advance past the argument of any command but `s`/`y`; False for `e` or an unknown one."""
+        if command in _SED_NUMBER_COMMANDS:
+            self._skip(" \t0123456789")
+        elif command in _SED_LABEL_COMMANDS:
+            self._to(";\n")
+        elif command in _SED_READ_COMMANDS:
+            self._to("\n")
+        elif command in ("w", "W"):
+            self.written.append(self._to("\n").strip())
+        elif command in ("a", "i", "c"):
+            self._text()
+        else:
+            # `e` runs a command; anything else is unreadable. An address
+            # with no command (the script's end) writes nothing.
+            return command in _SED_PLAIN_COMMANDS or command == ""
+        return True
+
+    def _text(self) -> None:
+        """Advance past `a`/`i`/`c` text, which a trailing backslash continues onto the next line."""
+        while self._peek() and self._peek() != "\n":
+            self.i += 2 if self._peek() == "\\" else 1
+
+    def _transform(self, command: str) -> bool:
+        """Advance past an `s` or `y` command and its flags; False for `s///e` or unterminated."""
+        if not self._peek():
+            return False
+        self.i += 1
+        if not (self._delimited() and self._delimited()):
+            return False
+        if command == "y":
+            return True
+        self._skip("".join(_SED_S_FLAGS))
+        if self._peek() == "e":
+            return False
+        if self._peek() == "w":
+            self.i += 1
+            self.written.append(self._to("\n").strip())
+        return True
+
+
 @dataclass(slots=True)
 class _SedArgs:
     """The parsed arguments of a sed command, read the way GNU sed reads them.
@@ -983,6 +1121,8 @@ class _SedArgs:
 
     in_place: bool = False
     script_given: bool = False
+    script_file: bool = False
+    scripts: list[str] = field(default_factory=list)
     operands: list[str] = field(default_factory=list)
 
     def parse(self, words: list[str]) -> bool:
@@ -995,15 +1135,22 @@ class _SedArgs:
 
     def _long(self, word: str, nxt: str | None) -> int | None:
         """Apply one long option; return how many following words it used, or None."""
-        name, eq, _ = word.partition("=")
+        name, eq, value = word.partition("=")
         option = _match_long_option(name, _SED_LONG)
         if option is None:
             return None
         self.in_place = self.in_place or option == "--in-place"
         self.script_given = self.script_given or option in ("--expression", "--file")
-        if not _SED_LONG[option] or eq:
+        self.script_file = self.script_file or option == "--file"
+        if not _SED_LONG[option]:
             return 0
-        return 1 if nxt is not None else None
+        if not eq:
+            if nxt is None:
+                return None
+            value = nxt
+        if option == "--expression":
+            self.scripts.append(value)
+        return 0 if eq else 1
 
     def _short(self, word: str, nxt: str | None) -> int | None:
         """Apply one short-option cluster; return how many following words it used, or None."""
@@ -1013,32 +1160,52 @@ class _SedArgs:
                 return 0  # the rest of the cluster is the backup suffix
             if flag in _SED_VALUE_SHORT:
                 self.script_given = self.script_given or flag in "ef"
-                if j < len(word) - 1:
-                    return 0  # the value is attached
-                return 1 if nxt is not None else None
+                self.script_file = self.script_file or flag == "f"
+                value = word[j + 1 :]
+                if not value:
+                    if nxt is None:
+                        return None
+                    value = nxt
+                if flag == "e":
+                    self.scripts.append(value)
+                return 0 if word[j + 1 :] else 1
             if flag not in _SED_FLAG_SHORT:
                 return None
         return 0
 
     @property
-    def edited_files(self) -> list[str] | None:
-        """Return the files rewritten in place, or None when there are none to read."""
+    def written_files(self) -> list[str] | None:
+        """Return every file the sed writes, or None when they cannot all be read.
+
+        That is the files its script writes, plus the files it edits when it
+        is in-place. None covers a script file, a script that runs a command,
+        an in-place sed with no file, and a file a substitution names.
+        """
+        scripts = self.scripts if self.script_given else self.operands[:1]
+        if self.script_file:
+            return None
+        written: list[str] = []
+        for word in scripts:
+            try:
+                text = shlex.split(word)
+            except ValueError:
+                return None
+            script_writes = _SedScript(" ".join(text)).written_files()
+            if script_writes is None:
+                return None
+            written.extend(script_writes)
+        if not self.in_place:
+            return written
         files = self.operands if self.script_given else self.operands[1:]
-        if not self.in_place or not files:
+        if not files or any(_SED_UNREADABLE_CHARS & set(bash.strip_quotes(f)) for f in files):
             return None
-        if any(_SED_UNREADABLE_CHARS & set(bash.strip_quotes(path)) for path in files):
-            return None
-        return files
+        return written + files
 
 
-def _sed_in_place_files(words: list[str]) -> list[str] | None:
-    """Return the files an in-place sed rewrites, or None to judge it by the cwd.
-
-    None covers an unknown option (such as BSD's `-I EXT`), a sed that is not
-    in-place, no file at all, and a file the shell expands.
-    """
+def _parse_sed(words: list[str]) -> _SedArgs | None:
+    """Return a sed command's parsed arguments, or None when an option is unknown."""
     args = _SedArgs()
-    return args.edited_files if args.parse(words) else None
+    return args if args.parse(words) else None
 
 
 def _operand_paths(operand: str) -> list[str]:
@@ -1120,11 +1287,10 @@ def _stage_write_targets(clause: str) -> list[str] | None:
             for path in _operand_paths(operand)
         )
         return targets
-    if head in _SED_HEADS:
-        sed_files = _sed_in_place_files(words)
-        if sed_files is not None:
-            targets.extend(sed_files)
-            return targets
+    # A sed option the parser does not know falls through to the block rules.
+    if head in _SED_HEADS and (sed := _parse_sed(words)) is not None:
+        written = sed.written_files
+        return None if written is None else [*targets, *written]
     # Match the block rules on the full remainder (catches a non-anchored writer
     # anywhere, e.g. `sed -i` even inside `x=$(sed -i ...)`), then, only when the
     # head was actually rewritten by a wrapper/path prefix, on the de-wrapped

@@ -1521,6 +1521,30 @@ CASES: tuple[Case, ...] = (
             "! rm foo.py",
         )
     ),
+    # A sed script that writes a file is judged by that file, and one that
+    # runs a command (or comes from a script file) by the cwd.
+    *(
+        Case(
+            id=f"sed script that writes on master blocked: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd, cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD,),
+        )
+        for cmd in (
+            "sed -i 's/a/b/w foo.py' /private/tmp/x.txt",
+            "sed -i '/x/w foo.py' /private/tmp/x.txt",
+            "sed -i '1e touch foo.py' /private/tmp/x.txt",
+            "sed -i 's/a/b/e' /private/tmp/x.txt",
+            "sed -i -f edit.sed /private/tmp/x.txt",
+            "sed 's/a/b/w foo.py' /private/tmp/x.txt",
+            "sed -n -e p -e 'w foo.py' /private/tmp/x.txt",
+        )
+    ),
+    Case(
+        id="sed script writing outside the repo on master allowed",
+        make_payload=lambda r: _bash("sed 's/a/b/w /private/tmp/out' foo.py", cwd=r["master"]),
+        expect_exit=0,
+    ),
     # A glob or brace list is judged by every repo it reaches, not by the
     # directory above them.
     *(
@@ -2276,6 +2300,52 @@ def test_command_index_known_gap_launcher_flag_value(hooks_dir: Path) -> None:
 
     # Then the resolved head is the flag value, not rm -- the known limitation
     assert spans[m._command_index(spans)].group() == "bob"
+
+
+@pytest.mark.parametrize(
+    ("script", "written"),
+    [
+        # Read-only scripts write nothing, whatever letters their text holds.
+        *(
+            (script, [])
+            for script in (
+                "1,80p",
+                "/start/,/end/p",
+                "s/a/b/g",
+                "s|a|b|",
+                r"s/a\/b/c/",
+                "s/w/e/",
+                "/w/d",
+                "y/abc/xyz/",
+                r":loop;N;$!bloop;s/\n/ /g",
+                "/foo/{n;p}",
+                "0,/re/s//x/",
+                "/x/,+3d",
+                "1!G;h;$!d",
+                "a\\\ntext",
+                "$a end",
+                "#n\np",
+                "r other.txt",
+            )
+        ),
+        ("w out.txt", ["out.txt"]),
+        ("/x/w /repo/a.py", ["/repo/a.py"]),
+        ("s/a/b/w foo.py", ["foo.py"]),
+        ("s/a/b/gw foo.py", ["foo.py"]),
+        ("p;W a\np", ["a"]),
+        # A script that runs a command, or cannot be read, has unknown writes.
+        ("1e touch x", None),
+        ("s/a/b/e", None),
+        ("s/a/b", None),
+        ("/unterminated", None),
+        ("k", None),
+    ],
+)
+def test_sed_script_written_files(hooks_dir: Path, script: str, written: list[str] | None) -> None:
+    """Verify a sed script yields the files it writes, or None when they cannot be known."""
+    m = _load_hook(hooks_dir)
+
+    assert m._SedScript(script).written_files() == written
 
 
 def test_target_protected_branch(hooks_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
