@@ -28,9 +28,8 @@ A `sed -i` is judged by the files it edits. A variable the command itself
 set to a literal path (`f=/x/a.md; sed -i ... "$f"`) is replayed first, so
 the write is judged by the path the variable holds. A write whose target
 cannot be read off the command (`perl -i`, `wget`, a sed spelling the parser
-does not know) is
-judged by the branch of the effective working directory instead, so it is
-denied on a protected branch regardless of where it might write. An inline
+does not know) is judged by the branch of the effective working directory
+instead, so it is denied on a protected branch regardless of where it might write. An inline
 interpreter program (`python3 -c`, a heredoc) is not judged at all: what it
 writes is in the program text, which a launch-shape rule cannot read, and
 denying every one blocks far more reads than writes.
@@ -57,6 +56,8 @@ from lib.io import Decision
 from lib.paths import expand_user
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from lib.config import Config
     from lib.exempt_paths import ExemptRoots
 
@@ -103,6 +104,22 @@ class Scope:
     exempt: ExemptRoots
     protected: ProtectedBranches
     heredoc_data_commands: bash.DataSinks
+    _branch_by_dir: dict[Path, str] = field(default_factory=dict)
+
+    def branch_at(self, path: str) -> str:
+        """Return the branch at `path`, running git once per directory per event.
+
+        A command that writes many files in one directory (`sed -i ... a b c`)
+        would otherwise spawn one git process per file. The cache is keyed by
+        the directory git runs in, so a repo root and a sibling path never
+        share an answer.
+        """
+        dir_path = _resolve_dir(path)
+        if dir_path is None:
+            return ""
+        if dir_path not in self._branch_by_dir:
+            self._branch_by_dir[dir_path] = _branch_in_dir(dir_path)
+        return self._branch_by_dir[dir_path]
 
 
 # Single hint appended to every protected-branch block message. Both
@@ -414,8 +431,11 @@ def match_rules(
 def get_branch_at_path(path: str) -> str:
     """Return the git branch for the repo or worktree containing the given path."""
     dir_path = _resolve_dir(path)
-    if not dir_path:
-        return ""
+    return _branch_in_dir(dir_path) if dir_path else ""
+
+
+def _branch_in_dir(dir_path: Path) -> str:
+    """Return the git branch checked out in the repo or worktree holding `dir_path`."""
     return _run_git("branch", "--show-current", cwd=str(dir_path))
 
 
@@ -591,14 +611,11 @@ _NON_OPERAND_RE = re.compile(
 # are plain positional paths. `sed -i` has its own parser (`_sed_in_place_files`).
 # Other in-place/output writers like `perl -i`, `curl -o`, and `wget` are NOT
 # here because their targets can't be read off positionally;
-# `_clause_write_targets` returns None for those (see below) so the
+# `_stage_write_targets` returns None for those (see below) so the
 # PROTECTED_FILE_MOD_RULES still block them.
 _FILE_MOD_CMDS = frozenset(
     {"rm", "rmdir", "mv", "cp", "touch", "mkdir", "chmod", "chown", "ln", "install", "tee"}
 )
-
-# A leading `NAME=value` environment assignment that precedes a command.
-_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # Command-launcher words whose real executable is the next non-flag word. The
 # guard's command-name rules anchor on the clause head, so without skipping
@@ -628,7 +645,7 @@ def _command_index(word_spans: list[re.Match[str]]) -> int:
     n = len(word_spans)
     while i < n:
         token = word_spans[i].group()
-        if _ENV_ASSIGN.match(token) or token in ("(", "{") or token in bash.COMMAND_POSITION_WORDS:
+        if bash.is_command_prefix(token) or token in ("(", "{"):
             i += 1
             continue
         if token.lstrip("\\").rsplit("/", 1)[-1] in _CMD_WRAPPERS:
@@ -785,6 +802,47 @@ _COPY_LONG: dict[str, dict[str, bool]] = {
 _UNREADABLE_PATH_CHARS = frozenset("$`*?[{")
 
 
+# Applies one option word given the word after it; returns how many following
+# words it consumed, or None when the option is unknown or missing its value.
+type _OptionHandler = Callable[[str, str | None], int | None]
+
+
+def _match_long_option(name: str, options: Iterable[str]) -> str | None:
+    """Return the long option `name` spells, exactly or as GNU's unambiguous prefix."""
+    if name in options:
+        return name
+    matches = [option for option in options if option.startswith(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _parse_gnu_args(
+    words: list[str], *, long_option: _OptionHandler, short_option: _OptionHandler
+) -> list[str] | None:
+    """Return the operands of GNU-style arguments, applying each option through its handler.
+
+    A lone `-` is an operand and `--` ends the options. Returns None when a
+    handler rejects an option, so the caller can fall back to a safer reading.
+    """
+    operands: list[str] = []
+    options_done = False
+    i = 0
+    while i < len(words):
+        word = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        i += 1
+        if options_done or not word.startswith("-") or word == "-":
+            operands.append(word)
+            continue
+        if word == "--":
+            options_done = True
+            continue
+        used = long_option(word, nxt) if word.startswith("--") else short_option(word, nxt)
+        if used is None:
+            return None
+        i += used
+    return operands
+
+
 @dataclass(slots=True)
 class _CopyArgs:
     """The parsed arguments of a cp/ln/install command.
@@ -801,32 +859,19 @@ class _CopyArgs:
 
     def parse(self, words: list[str]) -> bool:
         """Read `words` (the arguments after the command name); return False if unparsable."""
-        options_done = False
-        i = 0
-        while i < len(words):
-            word = words[i]
-            nxt = words[i + 1] if i + 1 < len(words) else None
-            i += 1
-            if options_done or not word.startswith("-") or word == "-":
-                self.operands.append(word)
-                continue
-            if word == "--":
-                options_done = True
-                continue
-            used = self._long(word, nxt) if word.startswith("--") else self._short(word, nxt)
-            if used is None:
-                return False
-            i += used
+        operands = _parse_gnu_args(words, long_option=self._long, short_option=self._short)
+        if operands is None:
+            return False
+        self.operands = operands
         return True
 
     def _long(self, word: str, nxt: str | None) -> int | None:
         """Apply one long option; return how many following words it used, or None."""
         name, eq, value = word.partition("=")
         options = _COPY_LONG[self.head]
-        matches = [name] if name in options else [opt for opt in options if opt.startswith(name)]
-        if len(matches) != 1:
+        option = _match_long_option(name, options)
+        if option is None:
             return None
-        option = matches[0]
         if option == "--directory" and self.head == "install":
             self.creates_dirs = True
         if not options[option]:
@@ -935,32 +980,18 @@ class _SedArgs:
 
     def parse(self, words: list[str]) -> bool:
         """Read `words` (the arguments after the command name); return False if unparsable."""
-        options_done = False
-        i = 0
-        while i < len(words):
-            word = words[i]
-            nxt = words[i + 1] if i + 1 < len(words) else None
-            i += 1
-            bare = bash.strip_quotes(word)
-            if options_done or not bare.startswith("-") or bare == "-":
-                self.operands.append(word)
-                continue
-            if bare == "--":
-                options_done = True
-                continue
-            used = self._long(bare, nxt) if bare.startswith("--") else self._short(bare, nxt)
-            if used is None:
-                return False
-            i += used
+        operands = _parse_gnu_args(words, long_option=self._long, short_option=self._short)
+        if operands is None:
+            return False
+        self.operands = operands
         return True
 
     def _long(self, word: str, nxt: str | None) -> int | None:
         """Apply one long option; return how many following words it used, or None."""
         name, eq, _ = word.partition("=")
-        matches = [name] if name in _SED_LONG else [o for o in _SED_LONG if o.startswith(name)]
-        if len(matches) != 1:
+        option = _match_long_option(name, _SED_LONG)
+        if option is None:
             return None
-        option = matches[0]
         self.in_place = self.in_place or option == "--in-place"
         self.script_given = self.script_given or option in ("--expression", "--file")
         if not _SED_LONG[option] or eq:
@@ -1027,8 +1058,8 @@ def _stage_write_targets(clause: str) -> list[str] | None:
     (`> path`), the positional args of a `_FILE_MOD_CMDS` write (`rm a b`,
     `touch x`), and the files of a `sed -i`. Returns None to mean "this clause
     performs a write whose target cannot be positively identified" -- a
-    `perl -i`, `curl -o`,
-    `wget`, or any other shape the PROTECTED_FILE_MOD_RULES still flag. The
+    `perl -i`, `curl -o`, `wget`, or any other shape the
+    PROTECTED_FILE_MOD_RULES still flag. The
     caller treats None as "fall back to the effective-cwd branch", so an
     unmodeled file-mod can never slip past the guard by pointing a target at an
     exempt path. An empty list means the clause writes nothing this can see.
@@ -1060,21 +1091,18 @@ def _stage_write_targets(clause: str) -> list[str] | None:
     head = ""
     if has_command:
         head = word_spans[cmd_index].group().lstrip(_CMD_HEAD_STRIP).rsplit("/", 1)[-1]
+    # The command's arguments, minus bare shell grouping punctuation (`)`/`}`/`;`
+    # from a subshell or brace group), which names no path: `( rm /tmp/x )`
+    # confines to /tmp instead of also "writing" `)`.
+    words = [
+        clause[m.start() : m.end()]
+        for m in word_spans[cmd_index + 1 :]
+        if m.group().strip("(){};&") != ""
+    ]
     if head in _FILE_MOD_CMDS:
-        # Positional args are write targets, minus flags and bare shell grouping
-        # punctuation (`)`/`}`/`;` from a subshell or brace group, which are not
-        # paths -- so `( rm /tmp/x )` confines to /tmp instead of also "writing" `)`.
-        operands = [
-            clause[m.start() : m.end()]
-            for m in word_spans[cmd_index + 1 :]
-            if not m.group().startswith("-") and m.group().strip("(){};&") != ""
-        ]
+        # Positional args are write targets, minus flags.
+        operands = [word for word in words if not word.startswith("-")]
         if head in _COPY_VALUE_SHORT:
-            words = [
-                clause[m.start() : m.end()]
-                for m in word_spans[cmd_index + 1 :]
-                if m.group().strip("(){};&") != ""
-            ]
             destinations = _copy_destinations(head, words)
             if destinations is not None:
                 targets.extend(destinations)
@@ -1086,9 +1114,7 @@ def _stage_write_targets(clause: str) -> list[str] | None:
         )
         return targets
     if head in _SED_HEADS:
-        sed_files = _sed_in_place_files(
-            [clause[m.start() : m.end()] for m in word_spans[cmd_index + 1 :]]
-        )
+        sed_files = _sed_in_place_files(words)
         if sed_files is not None:
             targets.extend(sed_files)
             return targets
@@ -1139,7 +1165,7 @@ def _target_protected_branch(target: str, cwd: str, scope: Scope) -> str | None:
     abs_resolved = str(Path(abs_target).resolve())
     if scope.exempt.contains(abs_resolved):
         return None
-    branch = get_branch_at_path(abs_resolved)
+    branch = scope.branch_at(abs_resolved)
     if branch not in scope.protected:
         return None
     if _is_git_ignored(abs_resolved):
@@ -1275,7 +1301,7 @@ def _output_is_data(clause: str) -> bool:
     blanked = bash.mask_quoted(bash.blank_substitutions(clause))
     spans = list(re.finditer(r"\S+", blanked))
     i = 0
-    while i < len(spans) and _ENV_ASSIGN.match(spans[i].group()):
+    while i < len(spans) and bash.is_command_prefix(spans[i].group()):
         i += 1
     if i == len(spans):
         return True  # a bare assignment (`MSG=$(cat <<EOF ...)`) stores the output
@@ -1296,10 +1322,16 @@ def _judge_bash(
     """
     if output_is_data:
         command = bash.drop_data_heredocs(command, extra_sinks=scope.heredoc_data_commands)
-    command = bash.resolve_command(_unquote_flags(command))
-    reason = check_destructive(command) or check_protected_branch_delete(command, scope.protected)
-    if reason:
-        return Decision.blocked(ID, f"{reason}. Run this command outside Claude Code if you must.")
+    literal = _unquote_flags(command)
+    command = bash.resolve_command(literal)
+    # A destructive rule matches the spelling, so substituting a variable must
+    # never hide a match the literal text makes; resolution can only add one.
+    for text in dict.fromkeys((literal, command)):
+        reason = check_destructive(text) or check_protected_branch_delete(text, scope.protected)
+        if reason:
+            return Decision.blocked(
+                ID, f"{reason}. Run this command outside Claude Code if you must."
+            )
     return _evaluate_bash(command, cwd, scope, depth=depth)
 
 

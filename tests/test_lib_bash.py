@@ -270,6 +270,8 @@ _RESOLVED_CASES: tuple[tuple[str, list[str]], ...] = (
     ("S=/tmp/a; S=/tmp/b; rm -rf $S", ["S=/tmp/a", "S=/tmp/b", "rm -rf /tmp/b"]),
     # An empty assignment is a real value: `$S/out` is `/out`, not a temp path.
     ("S=; rm -rf $S/out", ["S=", "rm -rf /out"]),
+    # Printing a variable does not rebind it; only `printf -v` does.
+    ("S=/tmp/w; printf '%s' $S; rm -rf $S", ["S=/tmp/w", "printf '%s' /tmp/w", "rm -rf /tmp/w"]),
     # An unrelated environment prefix forgets only the name it sets.
     (
         "S=/tmp/w; FOO=1 make; rm -rf $S/out",
@@ -611,6 +613,8 @@ def test_scrub_message_args_ignores_heredoc_operator_inside_message_body(
         # A data body goes; the opening line and the delimiter stay.
         ("cat > f <<'EOF'\nrm x\nEOF", (), False),
         ("cat <<EOF > f\nrm x\nEOF", (), False),
+        ("if true; then cat > f <<'EOF'\nrm x\nEOF\nfi", (), False),
+        ("while true; do cat > f <<'EOF'\nrm x\nEOF\ndone", (), False),
         # A body a shell runs, or one with a live substitution, stays.
         ("bash <<'EOF'\nrm x\nEOF", (), True),
         ("cat > s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", (), True),

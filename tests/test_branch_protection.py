@@ -1460,6 +1460,7 @@ CASES: tuple[Case, ...] = (
             "sed -n --in-place --expression=s/a/b/p {feat}/foo.py",
             "f={feat}/foo.py; sed -i 's/^x$/y/' $f && grep -n x $f",
             'f={feat}/foo.py; sed -i s/a/b/ "${{f}}"',
+            "( sed -i s/a/b/ {feat}/foo.py )",
         )
     ),
     *(
@@ -1474,6 +1475,8 @@ CASES: tuple[Case, ...] = (
             "sed -i -e s/a/b/ {feat}/foo.py {master}/foo.py",
             'f={master}/foo.py; sed -i s/a/b/ "$f"',
             "f={master}/foo.py; rm $f",
+            # A sibling outside any repo must not decide the repo root's branch.
+            "rm -rf {outside}/scratch {master}",
         )
     ),
     # A file the hook cannot read off the command, or a sed spelling it does
@@ -2266,11 +2269,11 @@ def test_target_protected_branch(hooks_dir: Path, monkeypatch: pytest.MonkeyPatc
         parts = Path(path)
         return parts.suffix == ".ignored" or "ignored_dir" in parts.parts
 
-    def fake_branch_at_path(path: str) -> str:
+    def fake_branch_at(_scope: object, path: str) -> str:
         return "master" if path.startswith("/repo") else ""
 
     monkeypatch.setattr(m, "_is_git_ignored", fake_is_git_ignored)
-    monkeypatch.setattr(m, "get_branch_at_path", fake_branch_at_path)
+    monkeypatch.setattr(m.Scope, "branch_at", fake_branch_at)
     base = "/repo"
     # No exempt roots: these cases are about the branch/gitignore predicate,
     # and the exemption has its own suite.

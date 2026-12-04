@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from lib.bash import COMMAND_LAUNCHERS
+from lib.bash import COMMAND_LAUNCHERS, is_command_prefix
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -41,7 +41,6 @@ if TYPE_CHECKING:
 # Words that run the next word as the program. One followed by its own option
 # (`sudo -u root ssh`) makes the program ambiguous, so the parse gives up.
 _LAUNCHERS = COMMAND_LAUNCHERS
-_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # A hostname, alias, or IP as written. Excludes `$`, backticks, and parentheses,
 # so a host the shell has yet to expand never reads as a literal name.
@@ -341,7 +340,7 @@ def parse_clause(clause: str) -> RemoteCall | None:
         words = shlex.split(clause)
     except ValueError:
         return None
-    while words and (_ASSIGNMENT.match(words[0]) or words[0] in _LAUNCHERS):
+    while words and (is_command_prefix(words[0]) or words[0] in _LAUNCHERS):
         words.pop(0)
     if not words:
         return None

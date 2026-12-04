@@ -148,13 +148,22 @@ def _mask_quoted_from(command: str, quote: str) -> tuple[str, str]:
 # False scans them (command substitution / subshell). Innermost frame wins.
 _Context = list[bool]
 
-# Reserved words after which a `[[` is the test keyword (a command position), not
-# a literal argument. Control operators are handled separately by the char check.
 # Words after which the next word is a command: compound-command keywords and
-# the pipeline prefixes `time` and `!`.
+# the pipeline prefixes `time` and `!`. A `[[` after one is the test keyword,
+# not a literal argument; control operators are handled by the char check.
 COMMAND_POSITION_WORDS = frozenset(
     {"if", "then", "elif", "else", "while", "until", "do", "time", "!"}
 )
+
+
+def is_command_prefix(word: str) -> bool:
+    """Return whether `word` precedes a clause's command rather than being it.
+
+    Call it while walking to a clause's real command name: an environment
+    assignment (`FOO=1`) or a compound-command keyword (`do`, `then`, `!`)
+    is skipped, so `for x in a; do rm x` reads as `rm`.
+    """
+    return word in COMMAND_POSITION_WORDS or _ENV_ASSIGN_WORD.match(word) is not None
 
 
 def _at_command_position(masked: str, i: int) -> bool:
@@ -427,16 +436,16 @@ _MAX_EXPANSION_CHARS = 64 * 1024
 _REBOUND_NAME = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\+?=")
 
 # Builtins and keywords that write a name without an `=` beside it: a loop
-# variable, `getopts`, `printf -v`, `wait -p`, and arithmetic (`(( S = 1 ))`).
-# Their operands are not worth parsing precisely, so any name in such a clause
-# is forgotten. `printf` and `wait` count only with the flag that assigns, so
-# printing a variable does not forget it.
+# variable, `getopts`, `let`, and arithmetic (`(( S = 1 ))`). Their operands
+# are not worth parsing precisely, so any name in such a clause is forgotten.
 _NAME_WRITING_BUILTIN = re.compile(
-    r"(?:^|[\s;&|(){])"
-    r"(?:unset|read|mapfile|readarray|getopts|for|select|let"
-    r"|printf(?=[^;&|\n]*\s-v)|wait(?=[^;&|\n]*\s-p))(?![\w-])"
-    r"|\(\("
+    r"(?:^|[\s;&|(){])(?:unset|read|mapfile|readarray|getopts|for|select|let)(?![\w-])|\(\("
 )
+# `printf -v NAME` and `wait -p NAME` write a name only with that flag, so
+# printing a variable does not forget it. Two separate searches keep the scan
+# linear; a lookahead from each `printf` to its flag is quadratic on long lines.
+_FLAG_WRITING_BUILTIN = re.compile(r"(?:^|[\s;&|(){])(?:printf|wait)(?![\w-])")
+_NAME_WRITING_FLAG = re.compile(r"\s-[vp]")
 
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -521,7 +530,9 @@ def _rebound_names(clause: str) -> set[str]:
     """
     masked = mask_quoted(clause)
     names = {m.group(1) for m in _REBOUND_NAME.finditer(masked)}
-    if _NAME_WRITING_BUILTIN.search(masked):
+    if _NAME_WRITING_BUILTIN.search(masked) or (
+        _FLAG_WRITING_BUILTIN.search(masked) and _NAME_WRITING_FLAG.search(masked)
+    ):
         names.update(m.group() for m in _BARE_NAME.finditer(masked))
     return names
 
@@ -578,8 +589,9 @@ def _resolved_parts(command: str, pattern: re.Pattern[str]) -> list[tuple[str, s
                 recorded = (m.group(1), value)
         # Forget first, then record: every other spelling of a binding drops the
         # name, so only the value this pass evaluated itself survives the clause.
-        for name in _rebound_names(expanded):
-            values.pop(name, None)
+        if values:
+            for name in _rebound_names(expanded):
+                values.pop(name, None)
         if recorded:
             values[recorded[0]] = recorded[1]
     return parts
@@ -628,6 +640,8 @@ def resolve_command(command: str) -> str:
     differ from the input; every operator, quote and run of whitespace is
     preserved, so a pattern written against real command text still matches.
     """
+    if "=" not in command:
+        return command  # nothing can be bound, so nothing can be resolved
     return "".join(
         separator + clause for separator, clause in _resolved_parts(command, _SEQUENCE_SPLIT)
     )
@@ -834,7 +848,7 @@ def _sink_head(consumer_masked: str) -> str:
     """Return the command name of a heredoc consumer, past env assignments and a bare launcher."""
     words = consumer_masked.split()
     i = 0
-    while i < len(words) and _ENV_ASSIGN_WORD.match(words[i]):
+    while i < len(words) and is_command_prefix(words[i]):
         i += 1
     if i < len(words) and words[i] in _SINK_LAUNCHERS:
         i += 1
