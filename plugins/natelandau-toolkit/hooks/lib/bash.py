@@ -150,7 +150,11 @@ _Context = list[bool]
 
 # Reserved words after which a `[[` is the test keyword (a command position), not
 # a literal argument. Control operators are handled separately by the char check.
-_CMD_POS_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "time", "!"})
+# Words after which the next word is a command: compound-command keywords and
+# the pipeline prefixes `time` and `!`.
+COMMAND_POSITION_WORDS = frozenset(
+    {"if", "then", "elif", "else", "while", "until", "do", "time", "!"}
+)
 
 
 def _at_command_position(masked: str, i: int) -> bool:
@@ -169,7 +173,7 @@ def _at_command_position(masked: str, i: int) -> bool:
     k = j
     while k >= 0 and masked[k] not in " \t;&|(){\n":
         k -= 1
-    return masked[k + 1 : j + 1] in _CMD_POS_WORDS
+    return masked[k + 1 : j + 1] in COMMAND_POSITION_WORDS
 
 
 def _open_context_token(masked: str, i: int, stack: _Context) -> int:
@@ -422,9 +426,17 @@ _MAX_EXPANSION_CHARS = 64 * 1024
 # there -- so a command of a few tens of kB stalls the hook for tens of seconds.
 _REBOUND_NAME = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\+?=")
 
-# Builtins that write a name without an `=` anywhere. Their operands are not
-# worth parsing precisely, so any name in such a clause is forgotten.
-_NAME_WRITING_BUILTIN = re.compile(r"(?:^|[\s;&|(){])(?:unset|read|mapfile|readarray)(?![\w-])")
+# Builtins and keywords that write a name without an `=` beside it: a loop
+# variable, `getopts`, `printf -v`, `wait -p`, and arithmetic (`(( S = 1 ))`).
+# Their operands are not worth parsing precisely, so any name in such a clause
+# is forgotten. `printf` and `wait` count only with the flag that assigns, so
+# printing a variable does not forget it.
+_NAME_WRITING_BUILTIN = re.compile(
+    r"(?:^|[\s;&|(){])"
+    r"(?:unset|read|mapfile|readarray|getopts|for|select|let"
+    r"|printf(?=[^;&|\n]*\s-v)|wait(?=[^;&|\n]*\s-p))(?![\w-])"
+    r"|\(\("
+)
 
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

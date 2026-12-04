@@ -308,6 +308,13 @@ _UNRESOLVED_CASES: tuple[tuple[str, str], ...] = (
     ("S=/tmp/w; { S=/other; }; rm -rf $S", "rm -rf $S"),
     ("S=/tmp/w; unset S; rm -rf $S", "rm -rf $S"),
     ("S=/tmp/w; read S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; getopts ab S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; printf -v S %s /other; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; wait -n -p S; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; let S=1; rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; (( S = 1 )); rm -rf $S", "rm -rf $S"),
+    ("S=/tmp/w; for S in /a /b; do rm -rf $S", "do rm -rf $S"),
+    ("S=/tmp/w; select S in /a; do rm -rf $S", "do rm -rf $S"),
     # A value carrying shell syntax is not recorded: substituting it would put
     # that syntax into a clause the caller re-tokenizes.
     ("S='a; b'; rm -rf $S", "rm -rf $S"),
