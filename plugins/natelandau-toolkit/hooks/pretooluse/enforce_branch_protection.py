@@ -28,7 +28,10 @@ A `sed` is judged by the files it edits in place and the files its script
 writes (`w FILE`, `s///w FILE`). A variable the command itself set to a
 literal path (`f=/x/a.md; sed -i ... "$f"`) is replayed first, and a loop
 variable, glob, or brace list expands to every path it may reach, so the
-write is judged by the paths the shell would touch. A sed script that runs
+write is judged by the paths the shell would touch. A target holding a
+variable set any other way (`B="$(cmd)"`) is judged as a relative path in
+the cwd, and its deny message tells the agent to write the literal path
+instead. A sed script that runs
 a command (`e`) or comes from a script file is judged by the cwd. A write whose target
 cannot be read off the command (`perl -i`, `wget`, a sed spelling the parser
 does not know) is judged by the branch of the effective working directory
@@ -1349,11 +1352,23 @@ def _target_protected_branch(target: str, cwd: str, scope: Scope) -> str | None:
 # === Checks: target-keyed evaluators ===
 
 
-def _deny_file_mod(branch: str) -> Decision:
-    """Build the canonical "cannot modify files on a protected branch" deny Decision."""
-    return Decision.blocked(
-        ID, f"Cannot modify files on the '{branch}' branch. {PROTECTED_BRANCH_HINT}"
-    )
+def _deny_file_mod(branch: str, *, unresolved_target: str | None = None) -> Decision:
+    """Build the canonical "cannot modify files on a protected branch" deny Decision.
+
+    Args:
+        branch: The protected branch the write would dirty.
+        unresolved_target: A write target holding a variable the hook could not
+            resolve, so the agent learns a literal path would be judged on its own.
+    """
+    message = f"Cannot modify files on the '{branch}' branch. "
+    if unresolved_target is not None:
+        message += (
+            f"The write target {unresolved_target} holds a variable this hook cannot "
+            "resolve, so the write was judged by the working directory. If the file "
+            "is outside this repository, write its literal path instead of a variable "
+            "or use the Edit tool. Otherwise:\n"
+        )
+    return Decision.blocked(ID, message + PROTECTED_BRANCH_HINT)
 
 
 def _evaluate_file_tool(event: dict[str, Any], scope: Scope) -> Decision | None:
@@ -1611,7 +1626,8 @@ def _file_clause_decision(clause: str, eff_cwd: str, scope: Scope) -> Decision |
         for path in _expand_target(target, eff_cwd, scope):
             branch = _target_protected_branch(path, eff_cwd, scope)
             if branch:
-                return _deny_file_mod(branch)
+                unresolved = target if _PLAIN_VAR_REF.search(path) else None
+                return _deny_file_mod(branch, unresolved_target=unresolved)
     return None
 
 

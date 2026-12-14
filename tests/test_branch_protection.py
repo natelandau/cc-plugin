@@ -78,6 +78,7 @@ class Case:
     make_payload: Callable[[Mapping[str, str]], Payload]
     expect_exit: int
     stderr_contains: tuple[str, ...] = ()
+    stderr_excludes: tuple[str, ...] = ()
     output_contains: tuple[str, ...] = ()
     # When set, the command must route to a permission ASK for this branch,
     # asserted by parsing the hook's JSON stdout rather than substring-matching it.
@@ -1488,6 +1489,28 @@ CASES: tuple[Case, ...] = (
             "for f in $(ls {master}/); do rm $f; done",
         )
     ),
+    # A target set by a command the hook cannot run tells the agent a literal
+    # path would be judged on its own; a literal target gets the plain message.
+    *(
+        Case(
+            id=f"write through an unresolved variable explains the fix: {cmd}",
+            make_payload=lambda r, cmd=cmd: _bash(cmd.format(**r), cwd=r["master"]),
+            expect_exit=2,
+            stderr_contains=(BLOCK_FILE_MOD, "write its literal path"),
+        )
+        for cmd in (
+            'B="$(echo {outside}/notes.md)"; sed -i 1d "$B"',
+            "sed -i 1d ${{NOTES_FILE}}",
+            'echo x > "$OUT"',
+        )
+    ),
+    Case(
+        id="write to a literal path omits the variable explanation",
+        make_payload=lambda r: _bash("sed -i 1d foo.py", cwd=r["master"]),
+        expect_exit=2,
+        stderr_contains=(BLOCK_FILE_MOD,),
+        stderr_excludes=("write its literal path",),
+    ),
     # A file the hook cannot read off the command, or a sed spelling it does
     # not parse, falls back to the cwd's branch.
     *(
@@ -2232,6 +2255,8 @@ def test_enforce_branch_protection(
     assert proc.returncode == case.expect_exit, f"exit={proc.returncode}{diag}"
     for s in case.stderr_contains:
         assert s in proc.stderr, f"missing {s!r} in stderr{diag}"
+    for s in case.stderr_excludes:
+        assert s not in proc.stderr, f"unexpected {s!r} in stderr{diag}"
     for s in case.output_contains:
         assert s in proc.stdout or s in proc.stderr, f"missing {s!r} in output{diag}"
     if case.asks is not None:
