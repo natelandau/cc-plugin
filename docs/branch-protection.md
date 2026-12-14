@@ -202,6 +202,12 @@ If the command can change a variable in a way that the hook cannot read, such as
 `read f`, `eval`, or an assignment inside an `if`, the hook does not use the
 value of the variable.
 
+The hook does not run commands, so it cannot read a variable that a command
+sets, such as `B="$(notes-cli path todo)"`. It checks a target like
+`"$B"` as a path in your shell's directory. On a protected branch the block
+message names the target and tells you to write its literal path or use the
+Edit tool.
+
 For every write command, an fd duplication (`2>&1`, `>&2`), an input redirect
 (`< file`, `<<< text`), and an unquoted comment (`# note`) are not operands.
 Thus `rm /tmp/scratch 2>&1` does not read `2>&1` as a file in your directory.
