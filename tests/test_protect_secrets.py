@@ -735,6 +735,7 @@ def test_project_rule_without_field_warns_and_cannot_match(
     [
         pytest.param((), "notes add - <<'E'\nNever cat .env\nE", True, id="not listed"),
         pytest.param(("notes",), "notes add - <<'E'\nNever cat .env\nE", False, id="listed"),
+        pytest.param(("notes",), "notes add --title 'never cat .env'", False, id="argument"),
         pytest.param(("notes",), "notes add - <<E\n$(cat .env)\nE", True, id="substitution"),
         pytest.param(("notes",), "notes add - <<'E' | sh\ncat .env\nE", True, id="piped"),
         pytest.param(("notes",), "notes add .env; cat .env", True, id="outside the heredoc"),
@@ -749,7 +750,7 @@ def test_heredoc_data_commands(
     command: str,
     blocked: bool,  # noqa: FBT001
 ) -> None:
-    """Verify only the inert heredoc text of a listed command is skipped."""
+    """Verify only the inert text given to a listed command is skipped."""
     cfg = replace(_cfg(), heredoc_data_commands=configured)
 
     decision = secrets_module.evaluate(_bash(command), cfg)

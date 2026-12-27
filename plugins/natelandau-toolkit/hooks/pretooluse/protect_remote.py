@@ -32,6 +32,12 @@ it names is trusted, and no ssh command run there reaches another host. It
 never waives ansible (its hosts live in an inventory), a project rule, or a
 block. The project config cannot set the list; see `lib.config`.
 
+Built-in rules skip the heredoc text and arguments of a command in the global
+`heredoc_data_commands` setting, and a commit or PR message read from a heredoc
+on stdin, as in `git commit -F -` (see `lib.bash.drop_data_text`). Text that
+`cat` or `tee` writes to a file is still matched, because a later command can
+run that file without naming it. Project rules match the whole command.
+
 Rule data lives in `protect_remote.rules.toml` next to this file; the
 script loads it on every invocation. Edit that file to add, remove, or tune
 a rule (per-rule `action` may be "ask" or "block").
@@ -69,9 +75,9 @@ _BYPASS_CONTEXT = (
 def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     """Return an ask (or block) Decision for a remote-host command, else None.
 
-    Matches the bash command against the built-in `[[rule]]` list plus any
-    additive per-project rules. Block-action rules are matched ahead of
-    ask-action rules (two passes over the loaded rules) so a project
+    Matches the shell text of the command against the built-in `[[rule]]` list,
+    and the whole command against any additive per-project rules. Block-action
+    rules are matched ahead of ask-action rules so a project
     `action = "block"` rule outranks a built-in ask for the same command,
     mirroring the dispatcher's deny-beats-ask precedence; all built-ins are
     asks, so this can only harden, never soften. An `action = "ask"` match
@@ -84,25 +90,38 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     command: str = (event.get("tool_input") or {}).get("command", "")
     if not command:
         return None
-    remote_rules = rules.load_all_rules(
-        RULES_FILE,
+    builtin_rules = rules.load_rules(
+        RULES_FILE, "rule", required=REMOTE_FIELDS, optional=OPTIONAL_FIELDS
+    )
+    project_rules = rules.load_project_rules(
+        RULES_FILE.name,
         "rule",
         required=REMOTE_FIELDS,
         optional=OPTIONAL_FIELDS,
         project_dir=cfg.project_dir,
-        label="protect_remote",
     )
-    fields = {"tool_name": "Bash", "command": command}
-    # Deny beats ask: check block-action rules across the whole list before any
-    # ask, so a project hard-block is not shadowed by an earlier built-in ask.
-    block_rules = tuple(rule for rule in remote_rules if rule.action == "block")
-    ask_rules = tuple(rule for rule in remote_rules if rule.action == "ask")
-    matched = rules.first_match(block_rules, text=command, fields=fields)
+    sinks = bash.resolve_data_sinks(cfg.heredoc_data_commands)
+    shell_text = bash.drop_data_text(command, extra_sinks=sinks, keep_copied=True)
+
+    # Deny beats ask: check every block-action rule before any ask, so a
+    # project hard-block is not shadowed by an earlier built-in ask.
+    matched = _first_with_action(
+        builtin_rules, action="block", text=shell_text
+    ) or _first_with_action(project_rules, action="block", text=command)
     if matched is not None:
         return Decision.blocked(ID, f"'{matched.id}': {matched.reason}")
-    matched = rules.first_match(ask_rules, text=command, fields=fields)
+    project_match = _first_with_action(project_rules, action="ask", text=command)
+    matched = _first_with_action(builtin_rules, action="ask", text=shell_text) or project_match
     trusted = remote_hosts.resolve(cfg.trusted_remote_hosts)
-    if matched is None or (trusted and _reaches_only_trusted(command, ask_rules, trusted)):
+    ask_rules = tuple(rule for rule in (*builtin_rules, *project_rules) if rule.action == "ask")
+    waivable = tuple(rule for rule in builtin_rules if rule.id in HOST_RULE_IDS)
+    # A project rule can match text absent from `shell_text`, so the trust
+    # check would not see it.
+    if matched is None or (
+        trusted
+        and project_match is None
+        and _reaches_only_trusted(shell_text, ask_rules, waivable=waivable, trusted=trusted)
+    ):
         return None
     decision = Decision.ask_user(ID, f"'{matched.id}': {matched.reason}")
     if event.get("permission_mode") == "bypassPermissions":
@@ -110,26 +129,34 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     return decision
 
 
+def _first_with_action(
+    candidates: tuple[rules.Rule, ...], *, action: str, text: str
+) -> rules.Rule | None:
+    """Return the first rule with `action` that matches the command text, else None."""
+    return rules.first_match(
+        tuple(rule for rule in candidates if rule.action == action),
+        text=text,
+        fields={"tool_name": "Bash", "command": text},
+    )
+
+
 def _reaches_only_trusted(
-    command: str, ask_rules: tuple[rules.Rule, ...], trusted: remote_hosts.TrustedHosts
+    command: str,
+    ask_rules: tuple[rules.Rule, ...],
+    *,
+    waivable: tuple[rules.Rule, ...],
+    trusted: remote_hosts.TrustedHosts,
 ) -> bool:
     """Return whether every remote launch in `command` reaches only trusted hosts.
 
     Judged clause by clause with the command's own literal assignments
     replayed, so `H=nas; ssh $H` reads as ssh to nas. A clause any non-host
     rule matches, or whose launch cannot be read, fails the whole command.
+    `waivable` holds the built-in host rules, compared by value so that a
+    project rule that reuses a built-in id is never waived.
     """
     if remote_hosts.REFUSED_ENV.search(command):
         return False
-    # Compared by value against the built-in file, so a project rule that
-    # reuses a built-in id is never waivable.
-    waivable = tuple(
-        rule
-        for rule in rules.load_rules(
-            RULES_FILE, "rule", required=REMOTE_FIELDS, optional=OPTIONAL_FIELDS
-        )
-        if rule.id in HOST_RULE_IDS
-    )
     seen_remote = False
     for clause in bash.resolve_assignments(command, include_pipes=True):
         fields = {"tool_name": "Bash", "command": clause}

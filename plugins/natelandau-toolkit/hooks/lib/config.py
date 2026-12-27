@@ -12,9 +12,8 @@ reading an option whose type differs from its default gets the default.
 
 `exempt_paths`, `trusted_remote_hosts`, and `heredoc_data_commands` are read
 from the global layer alone. They waive a safety guard, for a directory tree,
-a remote host, or the stdin text of a command, and the project layer is a
-file inside the very repo a guard protects. Honoring
-them there would let a repo exempt itself, and because that file is committed
+a remote host, or the heredoc text and arguments of a command, and the project
+layer is a file inside the very repo a guard protects. Honoring them there would let a repo exempt itself, and because that file is committed
 it would do so for everyone who clones it. Style options such as
 `[hooks.commit-message]` carry no such risk, so a project may loosen them.
 
@@ -56,8 +55,9 @@ class Config:
     exempt_paths: tuple[str, ...] = ()
     # Hosts protect-remote lets through without a prompt. Global layer only.
     trusted_remote_hosts: tuple[str, ...] = ()
-    # Commands whose heredoc body branch-protection and protect-secrets read as
-    # data rather than as shell. Global layer only.
+    # Commands whose heredoc body branch-protection, protect-secrets, and
+    # protect-remote read as data rather than as shell. The last two also skip
+    # the command's arguments. Global layer only.
     heredoc_data_commands: tuple[str, ...] = ()
 
     def option[T: (str, int, bool, tuple[str, ...])](

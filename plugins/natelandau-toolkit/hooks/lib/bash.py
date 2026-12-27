@@ -36,6 +36,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from functools import cache, partial
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -59,8 +60,8 @@ _PIPELINE_SPLIT = re.compile(r"&&|\|\||[;|&\n]")
 # Sequence operators, a pipe (`|` or `|&`), and a control `&` that backgrounds a
 # command. The `&` of a redirect (`2>&1`, `>&2`, `&>file`) is not a separator:
 # splitting there would cut a command's later flags (`curl url 2>&1 -o out`)
-# away from its name.
-_STAGE_SPLIT = re.compile(r"&&|\|\||\|&|[;|\n]|(?<![<>&])&(?![>&])")
+# away from its name. Nor is the `|` of a `>|` redirect.
+_STAGE_SPLIT = re.compile(r"&&|\|\||\|&|[;\n]|(?<!>)\||(?<![<>&])&(?![>&])")
 
 # A backslash before a newline continues the same command; the shell removes
 # both before parsing. Only a *bare* newline separates statements.
@@ -797,10 +798,16 @@ _GH_MESSAGE_ARG_RE = re.compile(
 # A heredoc operator; the lookarounds exclude a `<<<` here-string.
 _HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?P<dash>-?)(?!<)[ \t]*(?P<q>['\"\\]?)(?P<tag>\w+)['\"]?")
 
+# Any heredoc operator, even one whose delimiter _HEREDOC_OP_RE cannot read.
+_HEREDOC_MARK_RE = re.compile(r"(?<!<)<<(?!<)")
+
 # Command substitution, the only way text in a message can run a command.
 _SUBSTITUTION_RE = re.compile(r"\$\(|`")
 
 _MESSAGE_CLAUSE_SPLIT = re.compile(r"&&|\|\||[;|&\n]")
+# The start of a comment, on a quote-masked view. A comment's apostrophes and
+# trailing backslash mean nothing to the shell.
+_COMMENT_RE = re.compile(r"(?:^|[\s;&|()])#")
 # A backtick opens a substitution whose command consumes a heredoc on its own.
 _LINE_CLAUSE_SPLIT = re.compile(r"&&|\|\||[;|&(`]")
 
@@ -835,9 +842,10 @@ def _blank_message_heredocs(command: str) -> str:
 class _Heredoc(NamedTuple):
     """One heredoc as `_rewrite_heredocs` sees it.
 
-    `consumer` is the raw opening line from the command that reads the
-    heredoc onward; `masked_line` is the whole opening line, quote-masked;
-    `op_end` is where the heredoc operator ends in it; `rest` is the command
+    The opening line is the whole logical line: earlier lines that a trailing
+    backslash or an open quote joins to it come first. `consumer` is that raw
+    line from the command that reads the heredoc onward; `masked_line` is all
+    of it, quote-masked; `op_end` is where the heredoc operator ends in it; `rest` is the command
     text after the delimiter line. `in_subshell` is whether a `(` or backtick
     is still open at the operator; `in_compound` is whether a `{`, `do`,
     `then`, or `case` comes before it.
@@ -891,9 +899,15 @@ _SHELL_RUNNERS = COMMAND_LAUNCHERS | {
     "chroot", "flock", "caffeinate", "arch", "ionice", "chrt", "taskset",
     "unbuffer", "watch", "nsenter", "unshare", "systemd-run", "sandbox-exec",
 }  # fmt: skip
-# A version suffix on a shell's name (`bash5.2`, `zsh-5.9`), dropped before the
-# name is checked against _SHELL_RUNNERS.
-_VERSION_SUFFIX_RE = re.compile(r"-?[\d.]+$")
+# Commands that only filter or copy their input. `awk` and `sed` are absent
+# because their programs can run a line of input as a command.
+_TEXT_FILTERS = _COPY_SINKS | {
+    "head", "tail", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "wc", "cut", "tr",
+    "jq", "yq", "less", "more", "column", "fold", "fmt", "nl", "tac", "rev",
+}  # fmt: skip
+# A version suffix on a shell's name (`bash5.2`, `zsh-5.9`). The lookbehind keeps
+# the scan linear on a long run of digits.
+_VERSION_SUFFIX_RE = re.compile(r"(?<![\d.])-?[\d.]+$")
 _PYTHON_RE = re.compile(r"^python\d*(?:\.\d+)?$")
 # Launchers allowed in front of a data sink, when given no flags of their own.
 _SINK_LAUNCHERS = frozenset({"sudo", "env"})
@@ -906,28 +920,43 @@ _COMPOUND_OPEN_RE = re.compile(r"(?<!\S)(?:\{|do|then|case)(?!\S)")
 # The close of a compound command whose output is piped or redirected, which
 # sends on what a `cat` inside it prints (`done | sh`, `} > s.sh`).
 _COMPOUND_OUTPUT_RE = re.compile(
-    r"(?:^|;)[ \t]*(?:\}|done|fi|esac)(?![\w-])[^;&|>\n]*(?:\|(?!\|)|>)", re.MULTILINE
+    r"(?:^|;)[ \t]*(?:\}|done|fi|esac)(?![\w-])[^;&|>\n]*(?:\|(?!\|)|&?>)", re.MULTILINE
 )
+# The close of a subshell whose output is piped or redirected (`(a; b) | sh`).
+_SUBSHELL_OUTPUT_RE = re.compile(r"\)[^;&|>\n)]*(?:\|(?!\|)|&?>)")
+# An `exec` that redirects the output of every later command.
+_EXEC_REDIRECT_RE = re.compile(r"(?:^|[\s;&|(){])exec\s+\d*&?>")
+# A redirect that sends output to no file.
+_DISCARDING_REDIRECT_RE = re.compile(r"&?>>?[ \t]*/dev/null(?![\w./-])|>&\d")
+_LOOP_RE = re.compile(r"(?:^|[\s;&|(){])(?:for|while|until|select)\s")
+# A `${ cmd; }` or `${| cmd; }` substitution, which `_substitution_spans` does not read.
+_BRACE_SUBSTITUTION_RE = re.compile(r"\$\{(?:[\s|]|$)")
 
 
-def _sink_head(consumer_masked: str) -> str:
-    """Return the command name of a heredoc consumer, past env assignments and a bare launcher."""
-    words = consumer_masked.split()
+def _sink_head_index(words: Sequence[str]) -> int | None:
+    """Return the index of the command name in `words`, past env assignments and a bare launcher."""
     i = 0
     while i < len(words) and is_command_prefix(words[i]):
         i += 1
     if i < len(words) and words[i] in _SINK_LAUNCHERS:
         i += 1
         if i < len(words) and words[i].startswith("-"):
-            return ""
+            return None
     if i + 1 < len(words) and words[i] == "uv" and words[i + 1] == "run":
         i += 2
-    return words[i] if i < len(words) else ""
+    return i if i < len(words) else None
+
+
+def _sink_head(consumer_masked: str) -> str:
+    """Return the command name of a clause, or an empty string when it names none."""
+    words = consumer_masked.split()
+    index = _sink_head_index(words)
+    return "" if index is None else words[index]
 
 
 @dataclass(frozen=True, slots=True)
 class DataSinks:
-    """Configured commands whose heredoc is data, built by `resolve_data_sinks`.
+    """Configured commands whose heredoc and arguments are data, from `resolve_data_sinks`.
 
     Each entry is a bare command name, matched against a bare command word, or
     an absolute path, matched exactly. So a `notes` entry never covers a
@@ -940,10 +969,10 @@ class DataSinks:
 def resolve_data_sinks(configured: Sequence[str]) -> DataSinks:
     """Return the usable `heredoc_data_commands` entries, warning about each one dropped.
 
-    Resolve once per hook run and pass the result to `drop_data_heredocs`. An
-    entry is dropped when it cannot name one command (empty, holding a space,
-    a relative path, a `..` segment) or names a shell or launcher, because
-    listing a command that runs its input would let every heredoc it reads
+    Resolve once per hook run and pass the result to `drop_data_heredocs` or
+    `drop_data_text`. An entry is dropped when it cannot name one command
+    (empty, holding a space, a relative path, a `..` segment) or names a shell
+    or launcher, because listing a command that runs its input would let every heredoc it reads
     write unjudged.
 
     Args:
@@ -970,7 +999,7 @@ def _resolve_data_sinks(configured: tuple[str, ...]) -> DataSinks:
             or ".." in entry.split("/")
         ):
             reason = "expected one command name or an absolute path"
-        elif _VERSION_SUFFIX_RE.sub("", name) in _SHELL_RUNNERS:
+        elif _runs_shell(name):
             reason = "it names a shell or launcher, which runs its input as commands"
         else:
             kept.add(entry)
@@ -982,24 +1011,20 @@ def _resolve_data_sinks(configured: tuple[str, ...]) -> DataSinks:
     return DataSinks(frozenset(kept))
 
 
-# An output redirect operator at the start of a word (`>`, `2>>`, `>|`, `&>`, `<>`),
-# optionally with its target glued on.
-_OUTPUT_REDIRECT_RE = re.compile(r"^\d*(?:<>|>>?\|?|&>>?)")
+# An output redirect operator (`>`, `2>>`, `>|`, `>&`, `&>`, `<>`) and its target,
+# on a quote-masked view. The target may be glued on or a separate word.
+_OUTPUT_REDIRECT_RE = re.compile(r"(?:<>|&>>?|>>?[|&]?)\s*(?P<target>[^\s<>|;&()]+)")
+_FD_TARGET_RE = re.compile(r"\d+-?|-")
 
 
-def _redirect_targets(words: Sequence[str]) -> list[str]:
-    """Return the files that the output redirects among `words` write."""
-    targets: list[str] = []
-    for i, word in enumerate(words):
-        operator = _OUTPUT_REDIRECT_RE.match(word)
-        if operator is None:
-            continue
-        glued = word[operator.end() :]
-        if glued:
-            targets.append(glued)
-        elif i + 1 < len(words):
-            targets.append(words[i + 1])
-    return targets
+def _redirect_targets(text: str) -> list[str]:
+    """Return the files that the output redirects in `text` write, as written."""
+    masked = mask_quoted(blank_substitutions(text))
+    return [
+        text[m.start("target") : m.end("target")]
+        for m in _OUTPUT_REDIRECT_RE.finditer(masked)
+        if not _FD_TARGET_RE.fullmatch(m.group("target"))
+    ]
 
 
 _ENV_ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -1018,6 +1043,29 @@ def _output_may_run(h: _Heredoc) -> bool:
     return _SINK_TAIL_FORBIDDEN.search(tail) is not None
 
 
+def _runs_shell(command_word: str) -> bool:
+    """Return whether a command, by name or path, runs its input or arguments as shell."""
+    name = command_word.rsplit("/", 1)[-1]
+    return _VERSION_SUFFIX_RE.sub("", name) in _SHELL_RUNNERS
+
+
+# A redirect operator glued to the front of a word, with the descriptor it copies.
+_GLUED_REDIRECT_RE = re.compile(r"^\d*[<>|&]+(?:\d+$)?")
+
+
+def _names_written_file(written: Sequence[str], *, rest: str) -> bool:
+    """Return whether `rest` mentions one of the `written` files, by name."""
+    for word in written:
+        path = strip_quotes(_GLUED_REDIRECT_RE.sub("", word))
+        if path == "/dev/null":
+            continue
+        name = Path(path).name
+        # The substring test skips a regex compile and scan for most names.
+        if name and name in rest and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", rest):
+            return True
+    return False
+
+
 def _is_interpreter(head: str) -> bool:
     """Return whether a command name is a non-shell interpreter that runs its stdin."""
     return head in _INTERPRETER_SINKS or _PYTHON_RE.match(head) is not None
@@ -1028,7 +1076,9 @@ def _consumer_word(h: _Heredoc) -> str:
     return _sink_head(h.masked_line[len(h.masked_line) - len(h.consumer) :])
 
 
-def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool) -> bool:
+def _is_data_heredoc(
+    h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool, keep_copied: bool
+) -> bool:
     """Return whether the shell hands this heredoc's body to a command that reads it as data."""
     if _MESSAGE_CMD_RE.match(h.consumer):
         return True
@@ -1042,6 +1092,8 @@ def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool
     # Listing an interpreter as a data sink must not hide the program it runs.
     if runs_program and keep_runnable:
         return False
+    if keep_copied and head in _COPY_SINKS:
+        return False
     builtin_sink = head in _COPY_SINKS or runs_program
     if not builtin_sink and command_word not in extra_sinks.commands:
         return False
@@ -1050,21 +1102,10 @@ def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool
     # configured CLI's arguments are subcommands and options, not files, so
     # only its redirects count as files it writes.
     args = h.consumer.split()[1:]
-    written = (
-        [w for w in args if "<<" not in w and not w.startswith("-")]
-        if builtin_sink
-        else _redirect_targets(args)
-    )
-    for word in written:
-        name = Path(strip_quotes(word.lstrip("<>|&0123456789"))).name
-        # The substring test skips a regex compile and scan for most names.
-        if (
-            name
-            and name in h.rest
-            and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", h.rest)
-        ):
-            return False
-    return True
+    written = _redirect_targets(h.consumer)
+    if builtin_sink:
+        written.extend(w for w in args if "<<" not in w and not w.startswith("-"))
+    return not _names_written_file(written, rest=h.rest)
 
 
 def substitution_bodies(command: str, *, quotes_are_literal: bool = False) -> list[str]:
@@ -1221,7 +1262,11 @@ def _after_heredoc(command: str, op: re.Match[str]) -> int:
 
 
 def drop_data_heredocs(
-    command: str, *, extra_sinks: DataSinks | None = None, keep_runnable: bool = False
+    command: str,
+    *,
+    extra_sinks: DataSinks | None = None,
+    keep_runnable: bool = False,
+    keep_copied: bool = False,
 ) -> str:
     """Return `command` with each heredoc body that the shell treats as data removed.
 
@@ -1246,11 +1291,19 @@ def drop_data_heredocs(
             that sits in a subshell, substitution, or piped or redirected block
             opened on another line. For rules that match unanchored text and so
             tolerate a kept apostrophe. Defaults to False.
+        keep_copied: Also keep a body that `cat` or `tee` copies, because a
+            later command can run the file without naming it (`make`, `npm run`).
+            Defaults to False.
     """
     sinks = extra_sinks or DataSinks()
     return _rewrite_heredocs(
         command,
-        partial(_data_heredoc_commands, extra_sinks=sinks, keep_runnable=keep_runnable),
+        partial(
+            _data_heredoc_commands,
+            extra_sinks=sinks,
+            keep_runnable=keep_runnable,
+            keep_copied=keep_copied,
+        ),
     )
 
 
@@ -1286,15 +1339,172 @@ def heredoc_inputs(command: str, *, extra_sinks: DataSinks | None = None) -> lis
     return inputs
 
 
+def drop_data_text(command: str, *, extra_sinks: DataSinks, keep_copied: bool = False) -> str:
+    """Return `command` without the heredoc text and arguments that are only data.
+
+    Use before matching unanchored rules against a command, so prose handed to
+    a notes CLI (`notes add --title "fix ssh docs"`) is not mistaken for a
+    command that runs. Heredocs are dropped as `drop_data_heredocs` does with
+    `keep_runnable`. The arguments of each command in `extra_sinks` are dropped
+    too, except redirects, live substitutions, and everything after a bare
+    `--`, which often introduces a command to run. Arguments stay when the
+    command is an interpreter, its pipeline feeds anything but a text filter, or
+    another statement names a file its pipeline writes. All arguments stay when
+    a compound command, subshell, or `exec` pipes or redirects its output, the
+    command defines a function, or the quotes cannot be paired reliably.
+
+    Args:
+        command: The Bash command string to scrub.
+        extra_sinks: Commands whose heredoc and arguments are data, from
+            `resolve_data_sinks`.
+        keep_copied: Keep a heredoc that `cat` or `tee` copies, as
+            `drop_data_heredocs` does. Defaults to False.
+    """
+    text = drop_data_heredocs(
+        command, extra_sinks=extra_sinks, keep_runnable=True, keep_copied=keep_copied
+    )
+    # The substring test skips the scan for the many commands that name no sink.
+    if not any(name in text for name in extra_sinks.commands) or not _quotes_are_reliable(text):
+        return text
+    # An escaped backslash before a newline masks only itself, so it is not folded.
+    masked = mask_quoted(text)
+    text = _LINE_CONTINUATION.sub(lambda m: m.group() if masked[m.end() - 1] == "\n" else "", text)
+    masked = _DISCARDING_REDIRECT_RE.sub(" ", mask_quoted(blank_substitutions(text)))
+    if any(
+        pattern.search(masked)
+        for pattern in (
+            _COMPOUND_OUTPUT_RE,
+            _SUBSHELL_OUTPUT_RE,
+            _EXEC_REDIRECT_RE,
+            _FUNCTION_DEFINITION,
+        )
+    ):
+        return text
+    # In a loop, an earlier statement runs again after a later one writes a file.
+    in_loop = _LOOP_RE.search(masked) is not None
+    out: list[str] = []
+    end = 0
+    for separator, pipeline in _split_with_separators(
+        text, _STATEMENT_SPLIT, top_level_only=True, keep_pipelines=True
+    ):
+        start = end + len(separator)
+        end = start + len(pipeline)
+        out.append(separator)
+        stages = _split_with_separators(pipeline, _STAGE_SPLIT, top_level_only=True)
+        written = [path for _, stage in stages for path in _written_files(stage)]
+        if (
+            ">(" in mask_quoted(pipeline)
+            or any(_may_run_input(stage, extra_sinks=extra_sinks) for _, stage in stages[1:])
+            or _names_written_file(written, rest=text[end:])
+            or (in_loop and _names_written_file(written, rest=text[:start]))
+        ):
+            out.append(pipeline)
+            continue
+        out.extend(
+            stage_separator + _drop_data_arguments(stage, extra_sinks=extra_sinks)
+            for stage_separator, stage in stages
+        )
+    return "".join(out)
+
+
+def _quotes_are_reliable(command: str) -> bool:
+    """Return whether `mask_quoted` can tell the quoted text in `command` from the rest.
+
+    A comment, `$'...'`, or a heredoc body still in place can hold an
+    apostrophe that opens no quote, which swaps quoted and unquoted text for
+    the rest of the command.
+    """
+    masked, open_quote = _mask_quoted_from(command, quote="")
+    if open_quote or "$'" in command or _COMMENT_RE.search(masked):
+        return False
+    bodies: list[str] = []
+    _rewrite_heredocs(command, lambda h: bodies.append(h.body))
+    return bodies.count("") == len(_HEREDOC_MARK_RE.findall(command))
+
+
+def _masked_words(stage: str) -> list[re.Match[str]]:
+    """Return the shell words of `stage`, matched on its quote-masked view."""
+    return list(re.finditer(r"\S+", mask_quoted(blank_substitutions(stage))))
+
+
+def _may_run_input(stage: str, *, extra_sinks: DataSinks) -> bool:
+    """Return whether a pipeline stage may run its input as code.
+
+    Only a known text filter or a command in `extra_sinks` is trusted, so a
+    shell in any spelling (`sudo -u root sh`, `$SHELL`, `(sh)`) counts.
+    """
+    words = _masked_words(stage)
+    if not words:
+        return False
+    index = _sink_head_index([word.group() for word in words])
+    if index is None or any(word.group() in _COMMAND_POSITION_WORDS for word in words[:index]):
+        return True
+    head = stage[words[index].start() : words[index].end()]
+    return head not in _TEXT_FILTERS and (
+        head not in extra_sinks.commands or _is_interpreter(head.rsplit("/", 1)[-1])
+    )
+
+
+def _written_files(stage: str) -> list[str]:
+    """Return the files a pipeline stage writes through a redirect or as `tee`."""
+    files = _redirect_targets(stage)
+    words = _masked_words(stage)
+    index = _sink_head_index([word.group() for word in words])
+    if index is not None and words[index].group().rsplit("/", 1)[-1] == "tee":
+        files.extend(stage[word.start() : word.end()] for word in words[index + 1 :])
+    return files
+
+
+def _drop_data_arguments(stage: str, *, extra_sinks: DataSinks) -> str:
+    """Return one pipeline stage without its data arguments, if `extra_sinks` lists its command."""
+    words = _masked_words(stage)
+    index = _sink_head_index([word.group() for word in words])
+    if index is None:
+        return stage
+    head = words[index]
+    if head.group() not in extra_sinks.commands or _is_interpreter(head.group().rsplit("/", 1)[-1]):
+        return stage
+    out = [stage[: head.end()]]
+    last = head.end()
+    is_redirect_target = False
+    for word in words[index + 1 :]:
+        raw = stage[word.start() : word.end()]
+        if strip_quotes(raw) == "--" or _BRACE_SUBSTITUTION_RE.search(raw):
+            break
+        out.append(stage[last : word.start()])
+        last = word.end()
+        # `$((` can open a subshell in a substitution as well as arithmetic.
+        if is_redirect_target or "$((" in raw or re.search(r"[<>]", word.group()):
+            out.append(raw)
+            is_redirect_target = word.group().endswith(("<", ">", "|", "&"))
+            continue
+        paren = re.search(r"[()]", word.group())
+        argument = raw[: paren.start()] if paren else raw
+        out.extend(
+            argument[start:end]
+            for start, _, _, end in _substitution_spans(argument, quotes_are_literal=False)
+        )
+        # A paren closes a subshell or a `case` pattern, so what follows it is
+        # no argument of this command.
+        if paren:
+            last = word.start() + paren.start()
+            break
+        is_redirect_target = False
+    out.append(stage[last:])
+    return "".join(out)
+
+
 def _data_heredoc_commands(
-    h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool
+    h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool, keep_copied: bool
 ) -> list[str] | None:
     """Return the lines of a data heredoc body that still run, or None to keep the body.
 
     A data body runs nothing, except the substitutions of an unquoted tag,
     which run when the shell expands the body.
     """
-    if not _is_data_heredoc(h, extra_sinks=extra_sinks, keep_runnable=keep_runnable):
+    if not _is_data_heredoc(
+        h, extra_sinks=extra_sinks, keep_runnable=keep_runnable, keep_copied=keep_copied
+    ):
         return None
     if h.quoted_tag:
         return []
@@ -1303,6 +1513,32 @@ def _data_heredoc_commands(
         for body in substitution_bodies(h.body, quotes_are_literal=True)
         for line in body.split("\n")
     ]
+
+
+class _EarlierLines:
+    """The lines that a trailing backslash or an open quote joins to the next line."""
+
+    def __init__(self) -> None:
+        self._raw: list[str] = []
+        self._masked: list[str] = []
+
+    def carry(self, line: str, *, masked: str, quote: str) -> None:
+        """Keep `line` when the next line continues it, else forget every line kept."""
+        if _COMMENT_RE.search(masked) or not (quote or masked.endswith("\\")):
+            self.take()
+        elif quote:
+            self._raw.append(line + "\n")
+            self._masked.append(masked + _MASK_FILL)
+        else:
+            self._raw.append(line[:-1] + " ")
+            self._masked.append(masked[:-1] + " ")
+
+    def take(self) -> tuple[str, str]:
+        """Return the raw and masked text kept so far, and forget it."""
+        kept = "".join(self._raw), "".join(self._masked)
+        self._raw.clear()
+        self._masked.clear()
+        return kept
 
 
 def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | None]) -> str:
@@ -1319,6 +1555,8 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
     if "<<" not in command:
         return command
     lines = command.split("\n")
+    # Slicing by offset, because joining the remaining lines for each heredoc is slow.
+    line_starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
     view = _blank_message_heredocs(command).split("\n")
     out: list[str] = []
     quote = ""
@@ -1326,6 +1564,7 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
     open_parens = 0
     in_backticks = False
     in_compound = False
+    earlier = _EarlierLines()
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -1355,7 +1594,9 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
         # Re-match on the raw line: masking hides the delimiter's own quotes.
         op = _HEREDOC_OP_RE.match(line, ops[0].start()) if ops else None
         if op is None:
+            earlier.carry(line, masked=masked, quote=quote)
             continue
+        earlier_raw, earlier_masked = earlier.take()
         tag = op.group("tag")
         end = next(
             (
@@ -1367,17 +1608,17 @@ def _rewrite_heredocs(command: str, rewrite: Callable[[_Heredoc], list[str] | No
         )
         if end is None:
             continue
-        separators = list(_LINE_CLAUSE_SPLIT.finditer(head))
+        separators = list(_LINE_CLAUSE_SPLIT.finditer(earlier_masked + head))
         consumer_start = separators[-1].end() if separators else 0
         replacement = rewrite(
             _Heredoc(
-                consumer=line[consumer_start:],
-                masked_line=masked,
+                consumer=(earlier_raw + line)[consumer_start:],
+                masked_line=earlier_masked + masked,
                 head_separator=separators[-1].group() if separators else "",
-                op_end=op.end(),
+                op_end=len(earlier_masked) + op.end(),
                 quoted_tag=op.group("q"),
                 body="\n".join(lines[i:end]),
-                rest="\n".join(lines[end + 1 :]),
+                rest=command[line_starts[end + 1] :],
                 in_subshell=in_subshell,
                 in_compound=in_compound,
             )

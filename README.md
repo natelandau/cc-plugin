@@ -153,10 +153,12 @@ exempt_paths = []                     # for example ["~/repos/notes-vault"]
 # IP addresses, or globs. GLOBAL FILE ONLY.
 trusted_remote_hosts = []             # for example ["nas", "*.lan"]
 
-# Commands that read heredoc text as data, such as a notes CLI that reads a
-# page body from stdin. branch-protection and protect-secrets do not read that
-# text as shell commands. Each entry is a command name or an absolute path.
-# The hooks ignore an entry that names a shell. GLOBAL FILE ONLY.
+# Commands that read their heredoc text and arguments as data, such as a notes
+# CLI. branch-protection, protect-secrets, and protect-remote do not read the
+# heredoc text as shell commands. protect-secrets and protect-remote also skip
+# the arguments, so do not list a command that runs its arguments, such as
+# docker. Each entry is a command name or an absolute path. The hooks ignore an
+# entry that names a shell. GLOBAL FILE ONLY.
 heredoc_data_commands = []            # for example ["notes-cli"]
 
 [hooks.branch-protection]

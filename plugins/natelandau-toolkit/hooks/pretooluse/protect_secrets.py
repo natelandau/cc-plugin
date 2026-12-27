@@ -10,9 +10,9 @@ a file named only in a commit message or PR/issue title or body.
 Built-in Bash rules match one statement at a time, so a command name in one
 statement never pairs with a file named in another. A heredoc is matched
 together with the command that reads it, and the text that a `cat` or `tee`
-heredoc only copies is skipped, as is the text read by a command in the global
-`heredoc_data_commands` setting. Project rules match the whole command on
-one line, heredoc text included, so they can span statements.
+heredoc only copies is skipped, as are the heredoc text and arguments of a
+command in the global `heredoc_data_commands` setting. Project rules match the
+whole command on one line, that text included, so they can span statements.
 
 Rule data (allowlist, sensitive-file rules, bash-command rules) lives in
 `protect_secrets.rules.toml` next to this file; the script loads it on
@@ -151,7 +151,7 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     command = bash.scrub_message_args(fields["command"])
     sinks = bash.resolve_data_sinks(cfg.heredoc_data_commands)
     # A program body is kept because it can shell out to read a secret.
-    shell_text = bash.drop_data_heredocs(command, extra_sinks=sinks, keep_runnable=True)
+    shell_text = bash.drop_data_text(command, extra_sinks=sinks)
     statements = [text for text, _ in bash.split_statements(shell_text, join_pipelines=True)]
 
     def match(rule_set: tuple[rules.Rule, ...], text: str) -> rules.Rule | None:
