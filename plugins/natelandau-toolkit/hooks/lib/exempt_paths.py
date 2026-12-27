@@ -1,9 +1,8 @@
-"""Resolve the directory trees that are exempt from the project conventions.
+"""Resolve the directory trees that are exempt from the commit conventions.
 
-Some trees are working stores committed to on their default branch by design.
-A path inside one skips `branch-protection`'s protected-branch checks and the
-`commit-message` hook, and nothing more -- destructive commands are judged the
-same everywhere, since a force push destroys work whatever directory it runs in.
+Some trees are working stores whose commits follow no message convention.
+A path inside one skips the `commit-message` hook, and nothing more: the hooks
+that guard secrets, the system, and remote hosts judge every tree the same.
 
 Two sources, unioned, both owned by the user rather than by this plugin:
 
@@ -17,8 +16,7 @@ An entry that cannot name one directory tree -- empty, relative, unexpandable
 (`~nosuchuser`), the filesystem root, or any path carrying a `..` segment -- is
 dropped on its own, leaving its neighbors intact, so a typo narrows the
 exemption rather than widening it or voiding the whole list.
-Exemption is keyed off the path an action touches rather than the shell's cwd,
-matching how the branch guard already decides everything else.
+Exemption is keyed off the path an action touches rather than the shell's cwd.
 """
 
 from __future__ import annotations

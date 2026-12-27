@@ -108,8 +108,8 @@ git push -u origin HEAD
 ```
 
 Rejected as non-fast-forward: the branch was pushed before the Step B rebase. That
-needs a force push, which `enforce_branch_protection` blocks. Never force it; ask the
-user to run `! git push --force-with-lease`, then continue.
+needs a force push. Never force it; ask the user to run
+`! git push --force-with-lease`, then continue.
 
 ## Step 6: Write the title and description
 

@@ -192,8 +192,8 @@ Per batch:
 3. `GREEN`: commit with a message naming the technique ("remove dead code in <area>").
    `RED`: revert the batch, stop, and report the failure.
 
-On `main` or `master`: apply and verify but do not commit (the branch-protection hook
-blocks it). Leave the changes staged and tell the user to create a feature branch.
+On `main` or `master`: apply and verify but do not commit. Leave the changes staged
+and tell the user to create a feature branch.
 
 Never auto-apply `APPLY_STRUCTURAL`. Emit it as an ordered refactor plan for the user's
 sign-off.

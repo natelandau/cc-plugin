@@ -16,10 +16,8 @@ Collapse a finished feature branch (or its worktree) into one commit on the loca
   worktree.
 - Every commit follows the user's commit conventions. `enforce_commit_message` rejects
   a message that breaks them; fix it to the rules its block message lists.
-- `enforce_branch_protection` blocks commits on `main`/`master` except during a squash
-  merge (it detects `SQUASH_MSG` in the git dir, or a `git merge --squash ... && git
-  commit` chain). The final commit must go through `git merge --squash` then
-  `git commit`; never commit on the trunk another way.
+- The final commit must go through `git merge --squash` then `git commit`; never commit
+  on the trunk another way.
 
 ## Steps 0 and 1: Detect and sync
 
@@ -69,8 +67,8 @@ squash is still in progress. Never `--no-verify` on this whole-tree commit.
 ## Step 5: Clean up
 
 Only after the commit is confirmed. A squash records no merge ancestry, so
-`git branch -d` fails "not fully merged": use `-D` (the hook protects only
-`main`/`master` from force-deletion). A branch checked out in a worktree can't be
+`git branch -d` fails "not fully merged": use `-D`, only on the
+feature branch. A branch checked out in a worktree can't be
 deleted, so remove the worktree first:
 
 ```bash

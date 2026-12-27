@@ -87,7 +87,6 @@ plugins/natelandau-toolkit/                   Core plugin
     sessionend.py                             Dispatcher for SessionEnd (unwired, noop)
     pretooluse/                               PreToolUse stage plugins
       _registry.py                            Ordered plugin list for this stage
-      enforce_branch_protection.py
       enforce_commit_message.py
       config_protection.py
       protect_secrets.py
@@ -399,5 +398,5 @@ Examples:
 feat(pretooluse): add plugin to block direct database writes
 fix(stop): prevent false positive on test output phrases
 docs(contributing): document the noop-stage wiring steps
-test(branch-protection): add case for squash-merge on protected branch
+test(commit-message): add case for a scope with a hyphen
 ```

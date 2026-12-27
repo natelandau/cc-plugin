@@ -8,17 +8,18 @@ exit 0 = allow, exit 2 = block.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests._env import clean_environ, exempt_env
+from tests._env import exempt_env
 from tests._helpers import bash_payload as _bash
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -513,7 +514,7 @@ def _run_with_exempt(
     neither a developer's own toolkit config nor the checkout the suite runs
     from can decide whether the hook fires.
     """
-    env: dict[str, str] = {**clean_environ(), **exempt_env(exempt), "HOME": home}
+    env: dict[str, str] = {**os.environ, **exempt_env(exempt), "HOME": home}
     env.pop("CLAUDE_PROJECT_DIR", None)
     return subprocess.run(
         [str(hooks_dir / "pretooluse.py")],
@@ -535,20 +536,18 @@ def _run_with_exempt(
     ],
 )
 def test_exempt_commands_skip_the_conventions(
-    repos: Mapping[str, str],
+    tmp_path: Path,
     hooks_dir: Path,
     empty_home: str,
     template: str,
     case: str,
 ) -> None:
     """Verify a non-conventional subject aimed at an exempt tree is allowed."""
-    # Given a command carrying a subject the conventions would reject, in an
-    # exempt tree on a feature branch so branch-protection cannot block first
-    # and mask whether the hook under test allowed it
-    root = repos["feat"]
+    # Given a command in an exempt tree whose subject the conventions reject
+    root = str(tmp_path)
     payload = {**_bash(template.format(root=root, subject=BAD_SUBJECT)), "cwd": root}
 
-    # When invoking the hook with that repo declared an exempt root
+    # When invoking the hook with that tree declared an exempt root
     proc = _run_with_exempt(hooks_dir, payload, root, empty_home)
 
     # Then it passes through
@@ -556,15 +555,15 @@ def test_exempt_commands_skip_the_conventions(
 
 
 def test_commit_outside_an_exempt_tree_still_enforced(
-    repos: Mapping[str, str], hooks_dir: Path, empty_home: str
+    tmp_path: Path, hooks_dir: Path, empty_home: str
 ) -> None:
     """Verify the conventions still apply to a repo no exempt root contains."""
     # Given a non-conventional commit aimed at a repo outside every exempt root
     command = f'git commit -m "{BAD_SUBJECT}"'
-    payload = {**_bash(command), "cwd": repos["outside"]}
+    payload = {**_bash(command), "cwd": str(tmp_path / "outside")}
 
     # When invoking the hook with the exempt root pointed elsewhere
-    proc = _run_with_exempt(hooks_dir, payload, repos["feat"], empty_home)
+    proc = _run_with_exempt(hooks_dir, payload, str(tmp_path / "exempt"), empty_home)
 
     # Then the message is still blocked
     assert proc.returncode == 2, f"stderr={proc.stderr!r}"
@@ -834,7 +833,7 @@ def run_configured(
         (home / ".claude" / "natelandau-toolkit.toml").write_text(
             f"[hooks.commit-message]\n{global_options}\n", encoding="utf-8"
         )
-        env = {**clean_environ(), "HOME": str(home)}
+        env = {**os.environ, "HOME": str(home)}
         env.pop("CLAUDE_PROJECT_DIR", None)
         if project_options is not None:
             proj = tmp_path / "proj"

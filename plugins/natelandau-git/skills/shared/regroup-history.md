@@ -71,8 +71,7 @@ gate once on the finished tree.
 
 Limits on `--no-verify`:
 
-- Never `git rebase --no-verify`. It skips only `pre-rebase`, and
-  `enforce_branch_protection` blocks it.
+- Never `git rebase --no-verify`.
 - Never on a whole-tree commit (a prep commit, a fix commit after Step 5).
 
 ## Step 4: Check the tree is unchanged

@@ -27,7 +27,7 @@ def test_defaults_when_no_files(hooks_dir: Path, tmp_path: Path) -> None:
     cfg = _load_config_mod(hooks_dir).load_config(home=tmp_path, project_dir=str(tmp_path))
     assert cfg.profile == "standard"
     assert cfg.disabled_hooks == frozenset()
-    assert cfg.option("branch-protection", "some_key", default="default_val") == "default_val"
+    assert cfg.option("commit-message", "some_key", default="default_val") == "default_val"
 
 
 def test_project_overrides_global_scalar(hooks_dir: Path, tmp_path: Path) -> None:
@@ -214,7 +214,7 @@ def test_global_only_lists_ignore_the_project_layer(
     """Verify a project config can neither add nor clear a global-only safety waiver.
 
     Trusting a host waives the protect-remote prompt, and a heredoc data
-    command waives branch-protection's reading of its stdin. The project layer
+    command waives the protect-secrets reading of its stdin. The project layer
     is a committed file inside the repository, so honoring it would let one
     repo waive the guard for everyone who clones it.
     """
@@ -296,77 +296,8 @@ def test_hook_option_unsupported_shape_dropped(
     assert "ignoring [hooks.commit-message] types" in capsys.readouterr().err
 
 
-def test_additive_option_unions_across_layers(hooks_dir: Path, tmp_path: Path) -> None:
-    """Verify an additive option keeps global entries and appends project ones."""
-    # Given global and project layers that each protect branches
-    home = tmp_path / "home"
-    proj = tmp_path / "proj"
-    _write(
-        home / ".claude" / "natelandau-toolkit.toml",
-        '[hooks.branch-protection]\nprotected_branches = ["develop", "release/*"]\n',
-    )
-    _write(
-        proj / ".claude" / "natelandau-toolkit.toml",
-        '[hooks.branch-protection]\nprotected_branches = ["staging", "develop"]\n',
-    )
-
-    # When loading the config
-    cfg = _load_config_mod(hooks_dir).load_config(home=home, project_dir=str(proj))
-
-    # Then the lists are unioned, in order, without duplicates
-    assert cfg.option("branch-protection", "protected_branches", default=()) == (
-        "develop",
-        "release/*",
-        "staging",
-    )
-
-
-def test_additive_option_not_cleared_by_an_empty_project_list(
-    hooks_dir: Path, tmp_path: Path
-) -> None:
-    """Verify an empty project list leaves an additive global list intact."""
-    # Given a global list and an empty project list
-    home = tmp_path / "home"
-    proj = tmp_path / "proj"
-    _write(
-        home / ".claude" / "natelandau-toolkit.toml",
-        '[hooks.branch-protection]\nprotected_branches = ["develop"]\n',
-    )
-    _write(
-        proj / ".claude" / "natelandau-toolkit.toml",
-        "[hooks.branch-protection]\nprotected_branches = []\n",
-    )
-
-    # When loading the config
-    cfg = _load_config_mod(hooks_dir).load_config(home=home, project_dir=str(proj))
-
-    # Then the global entry survives
-    assert cfg.option("branch-protection", "protected_branches", default=()) == ("develop",)
-
-
-def test_additive_option_not_cleared_by_a_project_scalar(hooks_dir: Path, tmp_path: Path) -> None:
-    """Verify a scalar in the project layer cannot replace an additive global list."""
-    # Given a global list and a project scalar for the same additive option
-    home = tmp_path / "home"
-    proj = tmp_path / "proj"
-    _write(
-        home / ".claude" / "natelandau-toolkit.toml",
-        '[hooks.branch-protection]\nprotected_branches = ["develop"]\n',
-    )
-    _write(
-        proj / ".claude" / "natelandau-toolkit.toml",
-        '[hooks.branch-protection]\nprotected_branches = "none"\n',
-    )
-
-    # When loading the config
-    cfg = _load_config_mod(hooks_dir).load_config(home=home, project_dir=str(proj))
-
-    # Then the global entry survives
-    assert cfg.option("branch-protection", "protected_branches", default=()) == ("develop",)
-
-
-def test_non_additive_list_option_replaced_by_project(hooks_dir: Path, tmp_path: Path) -> None:
-    """Verify a list option outside ADDITIVE_OPTIONS is still replaced, not unioned."""
+def test_list_option_replaced_by_project(hooks_dir: Path, tmp_path: Path) -> None:
+    """Verify a project list replaces the global list rather than joining it."""
     # Given global and project lists for a style option
     home = tmp_path / "home"
     proj = tmp_path / "proj"
