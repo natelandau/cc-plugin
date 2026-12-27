@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -353,6 +353,37 @@ def test_untrusted_or_unreadable_target_still_asks(
     assert decision is not None, command
     assert decision.ask
     assert rule_id in decision.reason
+
+
+@pytest.mark.parametrize(
+    ("command", "asks"),
+    [
+        pytest.param("notes add --title x --topic ansible", False, id="argument"),
+        pytest.param("notes log - <<'E'\nTry `ssh mf1 uptime`.\nE", False, id="heredoc"),
+        pytest.param("notes add x && ssh mf1 uptime", True, id="separate command"),
+        pytest.param('notes add "$(ssh mf1 uptime)"', True, id="substitution"),
+        pytest.param("bash <<'E'\nssh mf1 uptime\nE", True, id="shell heredoc"),
+        pytest.param("ssh mf1 <<'E'\nuptime\nE", True, id="ssh heredoc"),
+        pytest.param(
+            "cat > Makefile <<'E'\ndeploy:\n\tssh mf1 uptime\nE\nmake deploy", True, id="script"
+        ),
+        # Trusting nas must not waive a project rule that only the raw text matches.
+        pytest.param("notes add 'stagectl restart'; ssh nas", True, id="project rule"),
+    ],
+)
+def test_text_given_to_a_data_command_does_not_ask(
+    remote_module: Any,
+    tmp_path: Path,
+    command: str,
+    asks: bool,  # noqa: FBT001
+) -> None:
+    """Verify built-in rules skip a listed command's text, and project rules do not."""
+    proj = _project_rules(tmp_path, _PROJECT_REMOTE)
+    cfg = replace(_trusting_cfg("nas", project_dir=proj), heredoc_data_commands=("notes",))
+
+    decision = remote_module.evaluate(_bash(command), cfg)
+
+    assert (decision is not None) is asks
 
 
 def test_trust_does_not_waive_a_project_block_rule(remote_module: Any, tmp_path: Path) -> None:

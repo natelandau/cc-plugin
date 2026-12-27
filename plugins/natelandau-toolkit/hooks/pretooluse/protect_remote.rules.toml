@@ -20,7 +20,10 @@
 # a tool (`git commit -m "improve ssh usage notes"`) can prompt. The trade-off
 # is deliberate: matching only unquoted invocations would miss real commands
 # built by string interpolation, and the cost of the mention is a single
-# needless permission prompt the user dismisses.
+# needless permission prompt the user dismisses. The exceptions are a
+# commit or PR message read from a heredoc on stdin, and text given to a command
+# in the global `heredoc_data_commands` setting. Both are dropped before these
+# rules run.
 
 # rsync-remote is declared ahead of ssh-exec: rsync's -e/--rsh remote-shell
 # flag commonly reads `-e ssh`, and ssh-exec's `\bssh\s` would otherwise

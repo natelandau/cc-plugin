@@ -652,6 +652,16 @@ def test_scrub_message_args_ignores_heredoc_operator_inside_message_body(
         ("notes add <<'EOF'\nrm x\nEOF\ngit add .", ("notes",), False),
         ("notes add > s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", ("notes",), True),
         ("notes add 1<> s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", ("notes",), True),
+        ("notes add x>s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", ("notes",), True),
+        ("cat > 1.sh <<'EOF'\nrm x\nEOF\nbash 1.sh", (), True),
+        ("cat <<'EOF'>s.sh\nrm x\nEOF\nbash s.sh", (), True),
+        ("cat > f 2>/dev/null <<'EOF'\nrm x\nEOF\nls 2>/dev/null", (), False),
+        # The consumer is the command the shell sees, however many lines it spans.
+        ("notes add \\\n  --body - <<'EOF'\nrm x\nEOF", ("notes",), False),
+        ("notes add --title 'a\nb' - <<'EOF'\nrm x\nEOF", ("notes",), False),
+        ("bash \\\n  cat <<'EOF'\nrm x\nEOF", (), True),
+        ("tee \\\n  s.sh <<'EOF'\nrm x\nEOF\nbash s.sh", (), True),
+        ("# x; notes \\\nbash <<'EOF'\nrm x\nEOF", ("notes",), True),
         # A shell or launcher in the setting waives nothing.
         ("bash <<'EOF'\nrm x\nEOF", ("bash",), True),
         ("nice bash <<'EOF'\nrm x\nEOF", ("/usr/bin/nice",), True),
@@ -716,6 +726,87 @@ def test_resolve_data_sinks_warns_about_each_dropped_entry(
     warnings = capsys.readouterr().err
     for dropped in ("'notes add'", "'bin/notes'", "'/a/../notes'", "''", "'zsh'"):
         assert dropped in warnings
+
+
+# === drop_data_text ===
+
+
+@pytest.mark.parametrize(
+    ("command", "kept"),
+    [
+        # Every argument of a listed command is data, quoted or not.
+        ("notes add --title 'rm x' --topic y", False),
+        ('A=1 notes add "say `date`, then rm x" | head', False),
+        ("cd a && notes add \\\n  --title 'rm x' \\\n  --body - <<'EOF'\nrm x\nEOF", False),
+        ("notes add 'don'\\''t rm x'", False),
+        # What the shell runs or opens stays.
+        ("other add 'rm x'", True),
+        ("./notes add 'rm x'", True),
+        ('notes add "$(rm x)"', True),
+        ("notes add `rm x`", True),
+        ("notes add <(rm x)", True),
+        ("notes add a; rm x", True),
+        ("notes add a & rm x", True),
+        ("notes add a\nrm x", True),
+        ("notes add a > 'rm x'", True),
+        ("notes exec pod -- rm x", True),
+        ("(notes add a); rm x", True),
+        # Output that a shell reads is code.
+        ("notes add 'rm x' | sh", True),
+        ("notes add 'rm x' | cat |\n bash", True),
+        ("notes add 'rm x' | xargs -0 sh -c", True),
+        ("notes add 'rm x' | /bin/bash5.2", True),
+        ("for i in 1; do notes add 'rm x'; done | sh", True),
+        ("notes add 'rm x' > s.sh; bash s.sh", True),
+        ("notes add 'rm x' > out.txt 2>&1; ls", False),
+        ("notes add 'rm x' 2>/dev/null; ls 2>/dev/null", False),
+        ("notes add 'a > b' 'rm x'; echo b", False),
+        # So is output that a stage may run without naming a plain shell.
+        ("notes add 'rm x' | python3", True),
+        ("notes add 'rm x' | sudo -u root sh", True),
+        ("notes add 'rm x' | $SHELL", True),
+        ("notes add 'rm x' | (sh)", True),
+        ("notes add 'rm x' | while read -r l; do $l; done", True),
+        ("notes add 'rm x' | tee >(sh)", True),
+        ("(true; notes add 'rm x'; true) | sh", True),
+        ("{ true; notes add 'rm x'; } &> s.sh; bash s.sh", True),
+        # A file is found however the pipeline writes it.
+        ("notes add 'rm x' a>1.sh; bash 1.sh", True),
+        ("notes add 'rm x' >| s.sh; bash s.sh", True),
+        ("notes add 'rm x' >& s.sh; bash s.sh", True),
+        ("notes add 'rm x' | cat > s.sh; bash s.sh", True),
+        ("notes add 'rm x' | tee s.sh; bash s.sh", True),
+        # Arguments that run, in spellings the word scan can miss.
+        ("notes exec pod \\\n-- rm x", True),
+        ("notes exec pod '--' rm x", True),
+        ('notes add "$((rm x); true)"', True),
+        ("notes() { eval \"$*\"; }; notes 'rm x'", True),
+        ('notes add "${ rm x; }"', True),
+        ("case $x in\nnotes ) rm x ;;\nesac", True),
+        ("notes add a \\\\\nrm x", True),
+        # An earlier statement in a loop, or an `exec`, can reach the output too.
+        ("for i in 1 2; do bash s.sh; notes add 'rm x' > s.sh; done", True),
+        ("exec > s.sh; notes add 'rm x'; bash s.sh", True),
+        # Layout around the command does not make its arguments run.
+        ("cd a && \\\n  notes add 'rm x' | \\\n  head", False),
+        ("(cd a && notes add 'rm x') 2>/dev/null", False),
+        ("python3 - <<'--'\nnotes = 'rm x'\n--", True),
+        # An interpreter's arguments can hold its program.
+        ("python3 -c 'rm x'", True),
+        # Text whose quotes the scan cannot pair is left whole.
+        ("bash <<'EOF'\ndon't\nEOF\nnotes add 'a'; rm x", True),
+        ("# don't\n: 'a\nnotes b'; rm x", True),
+        ("notes add $'a\\'b'; rm x #'", True),
+    ],
+)
+def test_drop_data_text_arguments(
+    bash: ModuleType,
+    command: str,
+    kept: bool,  # noqa: FBT001
+) -> None:
+    """Verify only text that a listed command receives as data is dropped."""
+    sinks = bash.resolve_data_sinks(["notes", "python3"])
+    assert ("rm x" in bash.drop_data_text(command, extra_sinks=sinks)) is kept
 
 
 # === substitution_bodies ===

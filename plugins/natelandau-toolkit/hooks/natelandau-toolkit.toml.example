@@ -55,13 +55,23 @@ disabled_hooks = []
 #   export NATELANDAU_TOOLKIT_EXEMPT_PATHS="$SHARED_CONTEXT_VAULT"
 
 # --- Heredoc data commands ------------------------------------------------
-# Commands that read heredoc text as data, such as a notes CLI that reads a
-# page body from stdin with `--body-file - <<'EOF'`. The branch-protection
-# hook reads the text of any other heredoc as shell commands, so prose with a
-# ">" or a line that starts with "rm" is blocked on a protected branch. The
-# protect-secrets hook blocks prose such as "cat .env" in the same way, and it
-# obeys this list too. It always checks the program text of an interpreter
-# (python3, node, ruby, perl), even if the list names that interpreter.
+# Commands that read their heredoc text and arguments as data, such as a notes
+# CLI that reads a page body from stdin with `--body-file - <<'EOF'`. The
+# branch-protection hook reads the text of any other heredoc as shell commands,
+# so prose with a ">" or a line that starts with "rm" is blocked on a protected
+# branch. The protect-secrets hook blocks prose such as "cat .env", and the
+# protect-remote hook asks about prose such as "ssh nas". Both obey this list.
+# They always check the program text of an interpreter (python3, node, ruby,
+# perl), even if the list names that interpreter.
+#
+# For a command in this list, protect-secrets and protect-remote also skip the
+# arguments, as in `notes-cli add --title "correct the ssh docs"`. They always
+# check redirects, substitutions, the text after a bare `--`, and a command
+# that pipes its output to a shell.
+#
+# CAUTION: Do not list a command that runs its arguments, such as docker or
+# kubectl. If you list docker, `docker exec web cat .env` is not blocked.
+#
 # Each entry is a command name, which matches the command typed without a
 # path, or an absolute path, which matches that exact path. The heredoc stays
 # subject to the same limits as `cat`: a pipe after it, or a substitution in
