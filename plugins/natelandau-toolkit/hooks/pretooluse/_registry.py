@@ -5,7 +5,6 @@ from __future__ import annotations
 from lib.profiles import ALL, STANDARD_UP
 
 PLUGINS: list[tuple[str, frozenset[str]]] = [
-    ("enforce_branch_protection", ALL),
     ("protect_secrets", ALL),
     ("protect_system", ALL),
     ("protect_remote", STANDARD_UP),

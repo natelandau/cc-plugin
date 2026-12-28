@@ -87,7 +87,6 @@ plugins/natelandau-toolkit/                   Core plugin
     sessionend.py                             Dispatcher for SessionEnd (unwired, noop)
     pretooluse/                               PreToolUse stage plugins
       _registry.py                            Ordered plugin list for this stage
-      enforce_branch_protection.py
       enforce_commit_message.py
       config_protection.py
       protect_secrets.py
@@ -97,8 +96,8 @@ plugins/natelandau-toolkit/                   Core plugin
       use_uv.py
     stop/ posttooluse/ sessionstart/ sessionend/   Empty noop stages (each has a _registry.py)
     lib/                                      Shared library: dispatch, config, io, rules,
-                                              profiles, bash, paths, exempt_paths, state,
-                                              transcript
+                                              profiles, bash, paths, exempt_paths,
+                                              remote_hosts, state, transcript
   skills/<name>/SKILL.md                      Skill entry files
   skills/shared/*.md                          Procedure shared by this plugin's skills
   commands/<name>.md                          Slash commands
@@ -268,7 +267,7 @@ These steps wire a stage that currently has an empty `_registry.py` and no entry
    ]
    ```
 
-   Omitting `"matcher"` fires the dispatcher for every event of that type. That's fine for Stop and the session stages; for PreToolUse and PostToolUse you normally restrict it, for example `"matcher": "Read|Edit|Write|NotebookEdit|Bash"`. See the existing PreToolUse block in `hooks.json`.
+   Omitting `"matcher"` fires the dispatcher for every event of that type. That's fine for Stop and the session stages; for PreToolUse and PostToolUse you normally restrict it, for example `"matcher": "Read|Edit|Write|Bash"`. See the existing PreToolUse block in `hooks.json`.
 
 3. Remove the dispatcher filename from `STAGE_DISPATCHERS` in `tests/test_manifest.py`. That set exempts dispatchers that exist on disk but aren't yet wired; once a stage is wired, drop it so the exemption stays current. Run the full suite to confirm.
 
@@ -287,7 +286,7 @@ Every skill and command that Claude can start on its own puts its description in
 
 Write the skill with the `prompt-writer` skill inside Claude Code. It keeps the text short for the agent that reads it and gives the required "Use when ..." description. Save the result to `plugins/<plugin>/skills/<name>/SKILL.md`. Optional supplementary content goes under `skills/<name>/references/`. Shared procedure goes in `skills/shared/*.md` of the same plugin, linked by relative path. A skill cannot read files from another plugin's directory, and the manifest test fails if a `../shared/` file is missing from the skill's own plugin.
 
-A rule that must hold (never force-push, never weaken a config) belongs in a PreToolUse hook, not skill prose. Prose is a request; a hook is enforcement.
+A rule that must hold (never read a secret, never weaken a config) belongs in a PreToolUse hook, not skill prose. Prose is a request; a hook is enforcement.
 
 ### New slash command
 
@@ -399,5 +398,5 @@ Examples:
 feat(pretooluse): add plugin to block direct database writes
 fix(stop): prevent false positive on test output phrases
 docs(contributing): document the noop-stage wiring steps
-test(branch-protection): add case for squash-merge on protected branch
+test(commit-message): add case for a scope with a hyphen
 ```

@@ -223,19 +223,6 @@ def test_contains_matches_any_resolved_root(exempt_paths: ModuleType, tmp_path: 
     assert resolved.contains(str(second / "note.md")) is True
 
 
-def test_contains_relative_path_anchored_to_cwd(exempt_paths: ModuleType, tmp_path: Path) -> None:
-    """Verify a relative path resolves against the supplied cwd."""
-    # Given a resolved root
-    store = tmp_path / "store"
-    store.mkdir()
-    resolved = exempt_paths.resolve([str(store)])
-
-    # When testing the same relative path from inside and outside the root
-    # Then only the one anchored inside is contained
-    assert resolved.contains("note.md", str(store)) is True
-    assert resolved.contains("note.md", str(tmp_path)) is False
-
-
 def test_contains_symlink_into_root(exempt_paths: ModuleType, tmp_path: Path) -> None:
     """Verify a symlink pointing into an exempt tree is contained."""
     # Given a resolved root and a symlink to it from outside

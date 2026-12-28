@@ -13,8 +13,8 @@ merges.
 
 ## Guardrails
 
-- Create a backup branch at HEAD before the first rewrite. `git reset --hard <backup>`
-  restores everything.
+- Create a backup branch at HEAD before the first rewrite. `git reset <backup>`
+  restores the commits and keeps the files on disk.
 - The tree must end byte-for-byte identical. The shared procedure enforces this and
   restores on drift.
 - Refuse on a dirty tree; the guarantee covers committed history only.
@@ -88,5 +88,4 @@ Ask whether to delete the backup:
 - Keep: print its name for later.
 
 If the branch has an upstream, add: local history was rewritten, so the remote needs
-`git push --force-with-lease`. `enforce_branch_protection` blocks agent force pushes, so
-the user runs it.
+`git push --force-with-lease`. Never run it; ask the user to.

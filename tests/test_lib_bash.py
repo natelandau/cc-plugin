@@ -85,37 +85,6 @@ def test_split_clauses_pipes(bash: ModuleType, command: str, expected: list[str]
     assert bash.split_clauses(command, include_pipes=True) == expected
 
 
-# === split_stages ===
-
-_STAGE_CASES: tuple[tuple[str, list[str]], ...] = (
-    # Each pipeline stage of each statement is its own part.
-    ("sed -n p f | grep -i x; ls", ["sed -n p f ", " grep -i x", " ls"]),
-    # A quoted pipe is data, so a `s|a|b|` program stays in its stage.
-    ("sed 's|a|b|' -i f", ["sed 's|a|b|' -i f"]),
-    # The `&` of a redirect never splits, so later flags stay with the command.
-    ("curl u 2>&1 -o out", ["curl u 2>&1 -o out"]),
-    ("make &>/dev/null -j4", ["make &>/dev/null -j4"]),
-    # A pipe or sequence inside a substitution stays inside its stage.
-    ("git push o $(git branch | head -1) -f", ["git push o $(git branch | head -1) -f"]),
-    ("git push o `git branch | head -1` -f", ["git push o `git branch | head -1` -f"]),
-    ("sed <(echo | cat) -i f", ["sed <(echo | cat) -i f"]),
-    ("echo $(a; b) | c", ["echo $(a; b) ", " c"]),
-    # `|&` and a control `&` split; the `&` of `>&2` and `&>` does not.
-    ("a |& b", ["a ", " b"]),
-    ("a & b", ["a ", " b"]),
-    ("a >&2 -x | b", ["a >&2 -x ", " b"]),
-    ("a &>f -x", ["a &>f -x"]),
-    # A plain subshell at command position is not a substitution.
-    ("(a | b)", ["(a ", " b)"]),
-)
-
-
-@pytest.mark.parametrize(("command", "expected"), _STAGE_CASES)
-def test_split_stages(bash: ModuleType, command: str, expected: list[str]) -> None:
-    """Verify stage splitting fires on real pipes and sequences but not on redirect `&`."""
-    assert bash.split_stages(command) == expected
-
-
 # === mask_quoted ===
 
 
@@ -133,6 +102,11 @@ def test_split_stages(bash: ModuleType, command: str, expected: list[str]) -> No
 def test_mask_quoted_preserves_length(bash: ModuleType, command: str) -> None:
     """Verify masking is length- and offset-preserving so sliced spans map back."""
     assert len(bash.mask_quoted(command)) == len(command)
+
+
+def test_mask_quoted_keeps_a_string_open_past_an_escaped_quote(bash: ModuleType) -> None:
+    """Verify an escaped double quote does not end the string and expose its text."""
+    assert "&&" not in bash.mask_quoted(r'echo "a \" && b"')
 
 
 def test_mask_quoted_neutralizes_quoted_metacharacters(bash: ModuleType) -> None:
@@ -153,46 +127,6 @@ def test_mask_quoted_leaves_unquoted_text_unchanged(bash: ModuleType) -> None:
     assert bash.mask_quoted(cmd) == cmd
 
 
-# === mask_comparisons ===
-
-# Commands whose `>` is a comparison operator, not a redirect: after masking it
-# must be gone so a redirect scan never fires on it.
-_COMPARISON_CASES: tuple[str, ...] = (
-    "(( a > b ))",
-    "$(( a > b ))",
-    "[[ 5 > 3 ]]",
-    "if (( i > 0 )); then echo y; fi",
-    "x=$((a>b))",
-    "[[ $x > $y ]] && echo big",
-    "(( (a > b) > c ))",  # nested arithmetic grouping
-    "if [[ x > y ]]; then echo hi; fi",  # [[ at command position after a keyword
-)
-
-# Commands whose `>` is a real redirect and must survive masking -- notably a
-# redirect inside a command substitution, which runs and writes a file.
-_REAL_REDIRECT_CASES: tuple[str, ...] = (
-    "echo hi > file",
-    "$(cat a > b)",
-    "result=$(cat a > b)",
-    "(( a > b )) && cat x > f",  # arith `>` masked, real `> f` survives
-    "[[ -n $(cmd > f) ]]",  # cmd-sub redirect inside a test still scans
-    "echo `cat a > b`",  # backtick command substitution
-    "echo [[ > file",  # `[[` as a plain argument is not a test, so `>` redirects
-)
-
-
-@pytest.mark.parametrize("command", _COMPARISON_CASES)
-def test_mask_comparisons_blanks_arith_test_operators(bash: ModuleType, command: str) -> None:
-    """Verify a `>` comparing values in (( ))/$(( ))/[[ ]] is masked out."""
-    assert ">" not in bash.mask_comparisons(bash.mask_quoted(command))
-
-
-@pytest.mark.parametrize("command", _REAL_REDIRECT_CASES)
-def test_mask_comparisons_keeps_real_redirects(bash: ModuleType, command: str) -> None:
-    """Verify a real redirect `>` (including inside a command substitution) survives."""
-    assert ">" in bash.mask_comparisons(bash.mask_quoted(command))
-
-
 # === path resolution: resolve_against / cd_target / git_clause_dir ===
 
 
@@ -202,7 +136,7 @@ def test_resolve_against_expands_a_leading_tilde(
     """Verify `~` names the home directory rather than a child of the cwd.
 
     The hook reads the command before the shell expands anything, so joining
-    the tilde onto the cwd would point every branch lookup at a path that does
+    the tilde onto the cwd would point every lookup at a path that does
     not exist and quietly allow the action.
     """
     # Given a home directory and a command-extracted path written with a tilde
@@ -702,13 +636,13 @@ def test_drop_data_heredocs(
         ("(cd a)\ncat > f <<'EOF'\nrm x\nEOF", False),
     ],
 )
-def test_drop_data_heredocs_keep_runnable(
+def test_drop_data_heredocs_keeps_text_that_can_run(
     bash: ModuleType,
     command: str,
     kept: bool,  # noqa: FBT001
 ) -> None:
-    """Verify keep_runnable keeps each body that could run and drops copied text."""
-    assert ("rm x" in bash.drop_data_heredocs(command, keep_runnable=True)) is kept
+    """Verify a body that could run is kept and copied text is dropped."""
+    assert ("rm x" in bash.drop_data_heredocs(command)) is kept
 
 
 def test_resolve_data_sinks_warns_about_each_dropped_entry(
@@ -824,6 +758,14 @@ def test_drop_data_text_arguments(
         ("echo $(a $(b) c)", ["a $(b) c"]),
         ("echo $(cat <<'EOF'\nit's (x\nEOF\n)", ["cat <<'EOF'\nit's (x\nEOF\n"]),
         ("echo $(rm x", ["rm x"]),
+        # An escaped `$`, `)`, quote, or backtick is text and closes nothing.
+        (r"echo \$(rm x)", []),
+        (r"echo $(a \) b)", [r"a \) b"]),
+        (r'echo $(a "\") b" c)', [r'a "\") b" c']),
+        (r"echo `a \`b\` c`", [r"a \`b\` c"]),
+        # A `)` in a heredoc body is text, and a missing delimiter hides nothing.
+        ("echo $(cat <<-EOF\n\ta) b\n\tEOF\n)", ["cat <<-EOF\n\ta) b\n\tEOF\n"]),
+        ("echo $(cat <<EOF\na) b", ["cat <<EOF\na) b"]),
     ],
 )
 def test_substitution_bodies(bash: ModuleType, command: str, expected: list[str]) -> None:

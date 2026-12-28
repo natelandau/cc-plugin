@@ -22,10 +22,8 @@ and irreversible once deletions run.
 - Every commit follows the user's commit conventions. `enforce_commit_message` rejects
   a message that breaks them; fix it to the rules its block message lists.
   `--no-verify` does not bypass it.
-- `enforce_branch_protection` blocks commits and file edits on `main`/`master`. This
-  skill never trips it: every commit lands on the checked-out feature branch, and
-  `git merge --ff-only` advances the trunk ref without writing a commit. A bare
-  `git merge` or `--no-ff` writes a merge commit, which the hook holds for approval.
+- Commit only on the feature branch. The trunk moves only through
+  `git merge --ff-only`.
 
 ## Steps 0 and 1: Detect and sync
 

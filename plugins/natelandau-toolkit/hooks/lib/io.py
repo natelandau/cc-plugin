@@ -58,7 +58,7 @@ class Decision:
         """Construct an "ask" Decision that routes the tool to the permission prompt.
 
         Used for actions that are usually wrong but sometimes a deliberate,
-        human-approved choice (e.g. a merge commit onto a protected branch):
+        human-approved choice (e.g. a command run on a remote host):
         the prompt lets the user approve or reject rather than the hook
         deciding unilaterally. The model cannot approve its own prompt, so an
         ask still stops an autonomous action. Carries the same `[<hook_id>]`

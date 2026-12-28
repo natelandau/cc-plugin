@@ -1,9 +1,9 @@
 {
-  "description": "Per-stage PreToolUse dispatcher (branch, secrets, system, commit-message, uv).",
+  "description": "Per-stage PreToolUse dispatcher.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|Write|NotebookEdit|Bash",
+        "matcher": "Read|Edit|Write|Bash",
         "hooks": [
           {
             "type": "command",

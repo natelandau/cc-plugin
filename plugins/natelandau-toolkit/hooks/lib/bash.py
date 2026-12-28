@@ -145,13 +145,8 @@ def _mask_quoted_from(command: str, quote: str) -> tuple[str, str]:
     return "".join(out), quote
 
 
-# Suppression-context stack frames: True suppresses `>`/`<` (arithmetic or test),
-# False scans them (command substitution / subshell). Innermost frame wins.
-_Context = list[bool]
-
 # Words after which the next word is a command: compound-command keywords and
-# the pipeline prefixes `time` and `!`. A `[[` after one is the test keyword,
-# not a literal argument; control operators are handled by the char check.
+# the pipeline prefixes `time` and `!`.
 _COMMAND_POSITION_WORDS = frozenset(
     {"if", "then", "elif", "else", "while", "until", "do", "time", "!"}
 )
@@ -165,104 +160,6 @@ def is_command_prefix(word: str) -> bool:
     is skipped, so `for x in a; do rm x` reads as `rm`.
     """
     return word in _COMMAND_POSITION_WORDS or _ENV_ASSIGN_WORD.match(word) is not None
-
-
-def _at_command_position(masked: str, i: int) -> bool:
-    """Return whether index `i` in `masked` starts a shell command.
-
-    `[[` is the test keyword only in command position -- the start of the string,
-    just after a control operator (`; & | ( { newline`), or after a reserved word
-    like `if`/`while`. As a plain argument (`echo [[`) it is an ordinary word, and
-    opening a test context there would mask a real redirect that follows it.
-    """
-    j = i - 1
-    while j >= 0 and masked[j] in " \t":
-        j -= 1
-    if j < 0 or masked[j] in ";&|(){\n":
-        return True
-    k = j
-    while k >= 0 and masked[k] not in " \t;&|(){\n":
-        k -= 1
-    return masked[k + 1 : j + 1] in _COMMAND_POSITION_WORDS
-
-
-def _open_context_token(masked: str, i: int, stack: _Context) -> int:
-    """Advance `stack` past a multi-char context token at `i`; return its width, else 0.
-
-    `$((` and `((` open arithmetic (two parens -> two suppress frames, closed by
-    the two `)` of `))`); a bare `((` is arithmetic only at top level or already
-    inside arithmetic, else it is two subshells. `$(` opens a scanned command
-    substitution. `[[`/`]]` open and close a test, but `[[` opens one only as a
-    command-position keyword (so `echo [[ > f` keeps its real redirect visible).
-    A return of 0 means `masked[i]` is a plain character.
-    """
-    if masked.startswith("$((", i):
-        stack.extend((True, True))
-        return 3
-    two = masked[i : i + 2]
-    if two == "((" and (not stack or stack[-1]):
-        stack.extend((True, True))
-        return 2
-    if two == "$(":
-        stack.append(False)
-        return 2
-    if (
-        two == "[["
-        and (i + 2 >= len(masked) or masked[i + 2] in " \t")
-        and _at_command_position(masked, i)
-    ):
-        stack.append(True)
-        return 2
-    if two == "]]":
-        if stack:
-            stack.pop()
-        return 2
-    return 0
-
-
-def mask_comparisons(masked: str) -> str:
-    """Blank `>`/`<` that are comparison operators, not redirects.
-
-    Inside an arithmetic `(( ))` / `$(( ))` or a `[[ ]]` test, `>` and `<`
-    compare values; they never redirect. Pass an already quote-masked string
-    (see `mask_quoted`) and they are overwritten with filler so a redirect scan
-    skips them, fixing false positives like `[[ 5 > 3 ]]` and `(( a > b ))`.
-
-    Crucially, command substitutions `$( )`, backtick substitutions, and plain
-    subshells `( )` are SCAN regions, not suppressed: their bodies execute, so a
-    `>` inside one is a real redirect and is left intact. Suppression follows the
-    innermost context, so a `$( cat x > f )` nested inside `(( ))` still exposes
-    its redirect -- a write can never be hidden by wrapping it in arithmetic.
-
-    Args:
-        masked: A command string already run through `mask_quoted`, so quoted
-            parens and operators are filler and only real syntax is scanned.
-    """
-    out = list(masked)
-    stack: _Context = []
-    i = 0
-    n = len(masked)
-    while i < n:
-        width = _open_context_token(masked, i, stack)
-        if width:
-            i += width
-            continue
-        ch = masked[i]
-        if ch == "`":
-            # Backtick command substitution toggles a scan context.
-            if stack and stack[-1] is False:
-                stack.pop()
-            else:
-                stack.append(False)
-        elif ch == "(":
-            # A lone paren is arithmetic grouping inside arithmetic, else a subshell.
-            stack.append(bool(stack) and stack[-1])
-        elif ch == ")" and stack:
-            stack.pop()
-        elif ch in "<>" and stack and stack[-1]:
-            out[i] = _MASK_FILL
-        i += 1
-    return "".join(out)
 
 
 # A pipe at the end of a line, with any comment or blank lines after it: the
@@ -342,57 +239,19 @@ def split_clauses(command: str, *, include_pipes: bool = False) -> list[str]:
 _STATEMENT_SPLIT = re.compile(r"(?:(?<!\s)\s+)?(?:&&|\|\||;|\n|(?<![<>&|])&(?![>&]))\s*")
 
 
-def split_statements(command: str, *, join_pipelines: bool = False) -> list[tuple[str, str]]:
-    """Split a Bash command into statements, each paired with the operator after it.
+def split_statements(command: str) -> list[str]:
+    """Split a Bash command into its statements, each pipeline kept whole.
 
-    Use to walk a command statement by statement when each statement's
-    substitutions are judged on their own: a newline or `;` inside
+    Use to judge a command statement by statement: a newline or `;` inside
     `MSG=$(cat <<'EOF' ...)` stays in its statement, so the substitution
-    arrives whole. Splits on `&&`, `||`, `;`, newlines, and a control `&`.
-    The operator after a statement is stripped of whitespace, and is empty for
-    the last one; `&` there means the statement runs in the background, in a
-    subshell of its own.
-
-    Args:
-        command: The Bash command string to split.
-        join_pipelines: Keep a pipeline that breaks its line after `|` as one
-            statement. A comment that ends in `|` also joins the next line, so
-            leave it off when tracking `cd` from statement to statement.
-            Defaults to False.
-    """
-    parts = _split_with_separators(
-        command, _STATEMENT_SPLIT, top_level_only=True, keep_pipelines=join_pipelines
-    )
-    return [
-        (clause, parts[i + 1][0].strip() if i + 1 < len(parts) else "")
-        for i, (_, clause) in enumerate(parts)
-    ]
-
-
-def split_stages(command: str, *, top_level_only: bool = True) -> list[str]:
-    """Split a Bash command into its pipeline stages across every statement.
-
-    Use when a rule pairs a command name with one of its flags (`sed ... -i`),
-    so the flag is read only from the stage that runs that command and a
-    `grep -i` later in the pipeline is never credited to the `sed`. A `|&`
-    pipe and a control `&` split, but unlike `split_clauses(include_pipes=True)`
-    the `&` of a redirect (`2>&1`, `>&2`, `&>file`) does not, so it keeps a
-    stage whole. Splitting is quote-aware, as in `split_clauses`.
-
-    By default an operator inside a command or process substitution does not
-    split, so in `git push o $(git branch | head -1) --force` the `--force`
-    stays in the `git push` stage. Pass `top_level_only=False` to also split
-    inside substitutions, which puts each nested command at the head of a
-    stage of its own.
-
-    Args:
-        command: The Bash command string to split.
-        top_level_only: Split only at operators outside every substitution.
-            Defaults to True.
+    arrives whole. Splits on `&&`, `||`, `;`, newlines, and a control `&`, but
+    not on the line break of a pipeline that continues after `|`.
     """
     return [
-        stage
-        for _, stage in _split_with_separators(command, _STAGE_SPLIT, top_level_only=top_level_only)
+        statement
+        for _, statement in _split_with_separators(
+            command, _STATEMENT_SPLIT, top_level_only=True, keep_pipelines=True
+        )
     ]
 
 
@@ -740,7 +599,7 @@ def resolve_against(path: str, cwd: str) -> str:
 
     A leading `~` is expanded first: the hook sees the command before the shell
     has done it, so `~/repo` joined onto `cwd` would name a directory that does
-    not exist and every branch or containment lookup on it would come back
+    not exist and every containment lookup on it would come back
     empty.
     """
     expanded = expand_user(strip_quotes(path))
@@ -969,11 +828,11 @@ class DataSinks:
 def resolve_data_sinks(configured: Sequence[str]) -> DataSinks:
     """Return the usable `heredoc_data_commands` entries, warning about each one dropped.
 
-    Resolve once per hook run and pass the result to `drop_data_heredocs` or
-    `drop_data_text`. An entry is dropped when it cannot name one command
+    Resolve once per hook run and pass the result to `drop_data_text` and
+    `heredoc_inputs`. An entry is dropped when it cannot name one command
     (empty, holding a space, a relative path, a `..` segment) or names a shell
-    or launcher, because listing a command that runs its input would let every heredoc it reads
-    write unjudged.
+    or launcher, because listing a command that runs its input would let every
+    heredoc it reads run unjudged.
 
     Args:
         configured: The raw `heredoc_data_commands` entries from the config.
@@ -1076,25 +935,20 @@ def _consumer_word(h: _Heredoc) -> str:
     return _sink_head(h.masked_line[len(h.masked_line) - len(h.consumer) :])
 
 
-def _is_data_heredoc(
-    h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool, keep_copied: bool
-) -> bool:
+def _is_data_heredoc(h: _Heredoc, *, extra_sinks: DataSinks, keep_copied: bool) -> bool:
     """Return whether the shell hands this heredoc's body to a command that reads it as data."""
     if _MESSAGE_CMD_RE.match(h.consumer):
         return True
-    # Kept text holding an apostrophe unbalances the quote mask of everything
-    # after it, so only a caller that asks keeps a body for its surroundings.
-    if _output_may_run(h) or (keep_runnable and _enclosing_output_may_run(h)):
+    if _output_may_run(h) or _enclosing_output_may_run(h):
         return False
     command_word = _consumer_word(h)
     head = command_word.rsplit("/", 1)[-1]
-    runs_program = _is_interpreter(head)
     # Listing an interpreter as a data sink must not hide the program it runs.
-    if runs_program and keep_runnable:
+    if _is_interpreter(head):
         return False
     if keep_copied and head in _COPY_SINKS:
         return False
-    builtin_sink = head in _COPY_SINKS or runs_program
+    builtin_sink = head in _COPY_SINKS
     if not builtin_sink and command_word not in extra_sinks.commands:
         return False
     # A file the heredoc writes and a later line runs (`bash /tmp/s.sh`) makes
@@ -1265,7 +1119,6 @@ def drop_data_heredocs(
     command: str,
     *,
     extra_sinks: DataSinks | None = None,
-    keep_runnable: bool = False,
     keep_copied: bool = False,
 ) -> str:
     """Return `command` with each heredoc body that the shell treats as data removed.
@@ -1274,23 +1127,20 @@ def drop_data_heredocs(
     file written with `cat > notes.md <<'EOF'` is not mistaken for commands
     to run. A body is dropped only when its consumer is a known data sink: a
     single `cat` or `tee` stage (optionally after a bare `sudo` or `env`), a
-    non-shell interpreter (`python3 -`, `node`), a command in `extra_sinks`,
-    or a commit or PR message command, with no pipe, list, or substitution
-    after the heredoc operator, and no later mention of a file it writes.
-    Every other body stays. When an unquoted tag
-    lets a data body run `$(...)` or backtick substitutions, only their bodies
-    stay, each as its own line. The line that opens the heredoc, with its
-    redirects, always stays, and so does the delimiter line.
+    command in `extra_sinks`, or a commit or PR message command, with no pipe,
+    list, or substitution after the heredoc operator, and no later mention of a
+    file it writes. Every other body stays, including one that an interpreter
+    (`python3 -`, `node`) runs or that sits in a subshell, substitution, or
+    piped or redirected block. When an unquoted tag lets a data body run
+    `$(...)` or backtick substitutions, only their bodies stay, each as its own
+    line. The line that opens the heredoc, with its redirects, always stays, and
+    so does the delimiter line.
 
     Args:
         command: The Bash command string to scrub.
         extra_sinks: Further commands whose heredoc is data, such as a CLI
             that reads a note body from stdin, from `resolve_data_sinks`.
             Defaults to none.
-        keep_runnable: Also keep a body that a non-shell interpreter runs, or
-            that sits in a subshell, substitution, or piped or redirected block
-            opened on another line. For rules that match unanchored text and so
-            tolerate a kept apostrophe. Defaults to False.
         keep_copied: Also keep a body that `cat` or `tee` copies, because a
             later command can run the file without naming it (`make`, `npm run`).
             Defaults to False.
@@ -1298,12 +1148,7 @@ def drop_data_heredocs(
     sinks = extra_sinks or DataSinks()
     return _rewrite_heredocs(
         command,
-        partial(
-            _data_heredoc_commands,
-            extra_sinks=sinks,
-            keep_runnable=keep_runnable,
-            keep_copied=keep_copied,
-        ),
+        partial(_data_heredoc_commands, extra_sinks=sinks, keep_copied=keep_copied),
     )
 
 
@@ -1344,8 +1189,7 @@ def drop_data_text(command: str, *, extra_sinks: DataSinks, keep_copied: bool = 
 
     Use before matching unanchored rules against a command, so prose handed to
     a notes CLI (`notes add --title "fix ssh docs"`) is not mistaken for a
-    command that runs. Heredocs are dropped as `drop_data_heredocs` does with
-    `keep_runnable`. The arguments of each command in `extra_sinks` are dropped
+    command that runs. Heredocs are dropped as `drop_data_heredocs` does. The arguments of each command in `extra_sinks` are dropped
     too, except redirects, live substitutions, and everything after a bare
     `--`, which often introduces a command to run. Arguments stay when the
     command is an interpreter, its pipeline feeds anything but a text filter, or
@@ -1360,9 +1204,7 @@ def drop_data_text(command: str, *, extra_sinks: DataSinks, keep_copied: bool = 
         keep_copied: Keep a heredoc that `cat` or `tee` copies, as
             `drop_data_heredocs` does. Defaults to False.
     """
-    text = drop_data_heredocs(
-        command, extra_sinks=extra_sinks, keep_runnable=True, keep_copied=keep_copied
-    )
+    text = drop_data_heredocs(command, extra_sinks=extra_sinks, keep_copied=keep_copied)
     # The substring test skips the scan for the many commands that name no sink.
     if not any(name in text for name in extra_sinks.commands) or not _quotes_are_reliable(text):
         return text
@@ -1495,16 +1337,14 @@ def _drop_data_arguments(stage: str, *, extra_sinks: DataSinks) -> str:
 
 
 def _data_heredoc_commands(
-    h: _Heredoc, *, extra_sinks: DataSinks, keep_runnable: bool, keep_copied: bool
+    h: _Heredoc, *, extra_sinks: DataSinks, keep_copied: bool
 ) -> list[str] | None:
     """Return the lines of a data heredoc body that still run, or None to keep the body.
 
     A data body runs nothing, except the substitutions of an unquoted tag,
     which run when the shell expands the body.
     """
-    if not _is_data_heredoc(
-        h, extra_sinks=extra_sinks, keep_runnable=keep_runnable, keep_copied=keep_copied
-    ):
+    if not _is_data_heredoc(h, extra_sinks=extra_sinks, keep_copied=keep_copied):
         return None
     if h.quoted_tag:
         return []

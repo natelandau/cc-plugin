@@ -8,17 +8,18 @@ exit 0 = allow, exit 2 = block.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests._env import clean_environ, exempt_env
+from tests._helpers import EXEMPT_PATHS_VAR
 from tests._helpers import bash_payload as _bash
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -504,28 +505,6 @@ def test_block_message_bracket_slug_is_hook_id(
 BAD_SUBJECT = "Reorganized the notes."
 
 
-def _run_with_exempt(
-    hooks_dir: Path, payload: dict[str, Any], exempt: str, home: str
-) -> subprocess.CompletedProcess[str]:
-    """Pipe `payload` through the PreToolUse dispatcher with `exempt` declared an exempt root.
-
-    `home` pins the global config layer and CLAUDE_PROJECT_DIR is dropped, so
-    neither a developer's own toolkit config nor the checkout the suite runs
-    from can decide whether the hook fires.
-    """
-    env: dict[str, str] = {**clean_environ(), **exempt_env(exempt), "HOME": home}
-    env.pop("CLAUDE_PROJECT_DIR", None)
-    return subprocess.run(
-        [str(hooks_dir / "pretooluse.py")],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-        env=env,
-    )
-
-
 @pytest.mark.parametrize(
     ("template", "case"),
     [
@@ -535,36 +514,38 @@ def _run_with_exempt(
     ],
 )
 def test_exempt_commands_skip_the_conventions(
-    repos: Mapping[str, str],
-    hooks_dir: Path,
-    empty_home: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_pretooluse: Callable[[dict[str, Any]], subprocess.CompletedProcess[str]],
     template: str,
     case: str,
 ) -> None:
     """Verify a non-conventional subject aimed at an exempt tree is allowed."""
-    # Given a command carrying a subject the conventions would reject, in an
-    # exempt tree on a feature branch so branch-protection cannot block first
-    # and mask whether the hook under test allowed it
-    root = repos["feat"]
+    # Given a command in an exempt tree whose subject the conventions reject
+    root = str(tmp_path)
     payload = {**_bash(template.format(root=root, subject=BAD_SUBJECT)), "cwd": root}
 
-    # When invoking the hook with that repo declared an exempt root
-    proc = _run_with_exempt(hooks_dir, payload, root, empty_home)
+    # When invoking the hook with that tree declared an exempt root
+    monkeypatch.setenv(EXEMPT_PATHS_VAR, root)
+    proc = run_pretooluse(payload)
 
     # Then it passes through
     assert proc.returncode == 0, f"{case}: stderr={proc.stderr!r}"
 
 
 def test_commit_outside_an_exempt_tree_still_enforced(
-    repos: Mapping[str, str], hooks_dir: Path, empty_home: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_pretooluse: Callable[[dict[str, Any]], subprocess.CompletedProcess[str]],
 ) -> None:
     """Verify the conventions still apply to a repo no exempt root contains."""
     # Given a non-conventional commit aimed at a repo outside every exempt root
     command = f'git commit -m "{BAD_SUBJECT}"'
-    payload = {**_bash(command), "cwd": repos["outside"]}
+    payload = {**_bash(command), "cwd": str(tmp_path / "outside")}
 
     # When invoking the hook with the exempt root pointed elsewhere
-    proc = _run_with_exempt(hooks_dir, payload, repos["feat"], empty_home)
+    monkeypatch.setenv(EXEMPT_PATHS_VAR, str(tmp_path / "exempt"))
+    proc = run_pretooluse(payload)
 
     # Then the message is still blocked
     assert proc.returncode == 2, f"stderr={proc.stderr!r}"
@@ -834,7 +815,7 @@ def run_configured(
         (home / ".claude" / "natelandau-toolkit.toml").write_text(
             f"[hooks.commit-message]\n{global_options}\n", encoding="utf-8"
         )
-        env = {**clean_environ(), "HOME": str(home)}
+        env = {**os.environ, "HOME": str(home)}
         env.pop("CLAUDE_PROJECT_DIR", None)
         if project_options is not None:
             proj = tmp_path / "proj"

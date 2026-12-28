@@ -16,6 +16,11 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 
+# Spelled out rather than imported from the hook package: conftest imports this
+# module before any fixture has put the hooks dir on sys.path.
+EXEMPT_PATHS_VAR = "NATELANDAU_TOOLKIT_EXEMPT_PATHS"
+
+
 def bash_payload(cmd: str) -> dict[str, Any]:
     """Build a Bash PreToolUse payload carrying `cmd` as the tool input."""
     return {

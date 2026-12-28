@@ -1,9 +1,8 @@
-"""Resolve the directory trees that are exempt from the project conventions.
+"""Resolve the directory trees that are exempt from the commit conventions.
 
-Some trees are working stores committed to on their default branch by design.
-A path inside one skips `branch-protection`'s protected-branch checks and the
-`commit-message` hook, and nothing more -- destructive commands are judged the
-same everywhere, since a force push destroys work whatever directory it runs in.
+Some trees are working stores whose commits follow no message convention.
+A path inside one skips the `commit-message` hook, and nothing more: the hooks
+that guard secrets, the system, and remote hosts judge every tree the same.
 
 Two sources, unioned, both owned by the user rather than by this plugin:
 
@@ -17,8 +16,7 @@ An entry that cannot name one directory tree -- empty, relative, unexpandable
 (`~nosuchuser`), the filesystem root, or any path carrying a `..` segment -- is
 dropped on its own, leaving its neighbors intact, so a typo narrows the
 exemption rather than widening it or voiding the whole list.
-Exemption is keyed off the path an action touches rather than the shell's cwd,
-matching how the branch guard already decides everything else.
+Exemption is keyed off the path an action touches rather than the shell's cwd.
 """
 
 from __future__ import annotations
@@ -38,27 +36,20 @@ ENV_VAR = "NATELANDAU_TOOLKIT_EXEMPT_PATHS"
 
 @dataclass(frozen=True, slots=True)
 class ExemptRoots:
-    """The exempt directory trees resolved once for one hook invocation.
-
-    Resolved up front and passed down rather than re-read per check, so every
-    guard in one evaluation answers against the same set.
-    """
+    """The usable exempt directory trees from the config and the environment."""
 
     roots: tuple[Path, ...] = ()
 
-    def contains(self, path: str, cwd: str = "") -> bool:
+    def contains(self, path: str) -> bool:
         """Return whether `path` names an exempt root or something inside one.
 
-        A relative `path` is anchored to `cwd` when one is given. Symlinks are
-        resolved on both sides, so a link into an exempt tree is exempt and a
+        Symlinks are resolved on both sides, so a link into an exempt tree is exempt and a
         link out of one is not. Returns False when nothing is configured, which
         keeps the whole lookup off the hot path for anyone who exempts nothing.
         """
         if not self.roots or not path:
             return False
         target = expand_user(path)
-        if not target.is_absolute() and cwd:
-            target = Path(cwd) / target
         return any(is_within_root(target, root) for root in self.roots)
 
 

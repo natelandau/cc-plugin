@@ -31,8 +31,7 @@ raises the floor for the catastrophic targets rather than guaranteeing one:
 a path from a command substitution or the surrounding environment is still
 invisible here.
 
-Secret reads and git destructive ops are intentionally not duplicated
-here; see `protect_secrets.py` and `enforce_branch_protection.py`.
+Secret reads are intentionally not duplicated here; see `protect_secrets.py`.
 
 Rule data lives in `protect_system.rules.toml` next to this file; the
 script loads it on every invocation. Edit that file to add, remove, or

@@ -71,8 +71,7 @@ gate once on the finished tree.
 
 Limits on `--no-verify`:
 
-- Never `git rebase --no-verify`. It skips only `pre-rebase`, and
-  `enforce_branch_protection` blocks it.
+- Never `git rebase --no-verify`.
 - Never on a whole-tree commit (a prep commit, a fix commit after Step 5).
 
 ## Step 4: Check the tree is unchanged
@@ -82,14 +81,19 @@ git diff <original-tip> HEAD --stat   # must be empty
 git status --porcelain                # must be empty
 ```
 
-Both empty: continue. Either non-empty means content was lost or altered. Restore:
+Both empty: continue. Either non-empty means a group missed content, or files changed
+during the rewrite. Roll back the commits and keep the files on disk:
 
 ```bash
-git reset --hard <original-tip>
+git reset <original-tip>   # never --hard: it discards uncommitted work
+git status --porcelain     # empty: the branch is exactly as it was
 ```
 
-Report that the rewrite rolled back and the branch is exactly as it was. Before any
-retry, re-read the diff and fix the grouping.
+Report that the rewrite rolled back.
+
+- Empty: before any retry, re-read the diff and fix the grouping.
+- Not empty: the listed files hold work that `<original-tip>` lacks. Stop, list them,
+  and let the user decide.
 
 ## Step 5: Run the full gate unless it just passed
 

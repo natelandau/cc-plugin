@@ -152,7 +152,7 @@ def evaluate(event: dict[str, Any], cfg: Config) -> Decision | None:
     sinks = bash.resolve_data_sinks(cfg.heredoc_data_commands)
     # A program body is kept because it can shell out to read a secret.
     shell_text = bash.drop_data_text(command, extra_sinks=sinks)
-    statements = [text for text, _ in bash.split_statements(shell_text, join_pipelines=True)]
+    statements = bash.split_statements(shell_text)
 
     def match(rule_set: tuple[rules.Rule, ...], text: str) -> rules.Rule | None:
         scrubbed = _scrub_allowlisted(text, allowlist)

@@ -33,7 +33,7 @@ The hooks run as Python scripts through [uv](https://docs.astral.sh/uv/). Withou
 
 - Claude Code.
 - `uv` on your `PATH`. On the first run, uv downloads the Python version that the hooks need (3.14 or later).
-- `git`. The branch-protection hook reads the repository state.
+- `git`, for the skills in the `natelandau-git` plugin.
 
 ## Install
 
@@ -90,7 +90,7 @@ claude plugin marketplace remove natelandau-cc-plugin
 
 ## Hooks
 
-A hook is a script that Claude Code runs automatically at a point in a session. The hooks in this marketplace run before each `Read`, `Edit`, `Write`, `NotebookEdit`, and `Bash` tool call. Each hook examines the call and does one of three things:
+A hook is a script that Claude Code runs automatically at a point in a session. The hooks in this marketplace run before each `Read`, `Edit`, `Write`, and `Bash` tool call. Each hook examines the call and does one of three things:
 
 - Allows the call.
 - Blocks the call, and tells Claude the reason.
@@ -98,16 +98,17 @@ A hook is a script that Claude Code runs automatically at a point in a session. 
 
 Claude Code runs hooks outside the model, so a hook holds even when Claude tries to work around it. All hooks are in the `natelandau-toolkit` plugin. If a hook fails internally, it allows the call, so a hook error never stops your work.
 
-| Hook                   | What it does                                                                                                                                                                                                                                                                                                                                          |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `branch-protection`    | Blocks destructive git commands on any branch. On a protected branch (`main`, `master`, and the branches you add), blocks file edits and direct commits, and asks before a merge commit. The hook checks the branch of the file or repository that each call targets. See [docs/branch-protection.md](docs/branch-protection.md) for the full rules. |
-| `protect-secrets`      | Blocks reads, edits, writes, and exfiltration of sensitive files, such as `.env` files and credential stores.                                                                                                                                                                                                                                         |
-| `protect-system`       | Blocks shell commands that destroy system files, and removal of a `.git` directory. The hook resolves variables that the command assigns, so `S=~; rm -rf "$S"` is blocked.                                                                                                                                                                         |
-| `protect-remote`       | Asks before remote-host commands: `ssh`, `scp`, `sftp`, remote `rsync`, and `ansible`. Commands to a host in `trusted_remote_hosts` run without a prompt.                                                                                                                                                                                           |
-| `confirm-recursive-rm` | Asks before a recursive delete (`rm -rf` in any flag spelling), unless every target is in a temp directory or is a directory that a tool rebuilds, such as `node_modules`, `.venv`, or `__pycache__`.                                                                                                                                               |
-| `commit-message`       | Blocks a `git commit -m` message, or a `gh pr` title or body, that breaks the rules in `[hooks.commit-message]`.                                                                                                                                                                                                                                     |
-| `config-protection`    | Blocks edits that make a linter, formatter, or typechecker config less strict.                                                                                                                                                                                                                                                                        |
-| `use-uv`               | Blocks nothing. It tells Claude to use `uv run` for a bare `python`, `pytest`, or `ruff` that the project's `.venv` provides, and `uv add` in place of `pip install`.                                                                                                                                                                              |
+| Hook                   | What it does                                                                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protect-secrets`      | Blocks reads, edits, writes, and exfiltration of sensitive files, such as `.env` files and credential stores.                                                                                         |
+| `protect-system`       | Blocks shell commands that destroy system files, and removal of a `.git` directory. The hook resolves variables that the command assigns, so `S=~; rm -rf "$S"` is blocked.                           |
+| `protect-remote`       | Asks before remote-host commands: `ssh`, `scp`, `sftp`, remote `rsync`, and `ansible`. Commands to a host in `trusted_remote_hosts` run without a prompt.                                             |
+| `confirm-recursive-rm` | Asks before a recursive delete (`rm -rf` in any flag spelling), unless every target is in a temp directory or is a directory that a tool rebuilds, such as `node_modules`, `.venv`, or `__pycache__`. |
+| `commit-message`       | Blocks a `git commit -m` message, or a `gh pr` title or body, that breaks the rules in `[hooks.commit-message]`.                                                                                      |
+| `config-protection`    | Blocks edits that make a linter, formatter, or typechecker config less strict.                                                                                                                        |
+| `use-uv`               | Blocks nothing. It tells Claude to use `uv run` for a bare `python`, `pytest`, or `ruff` that the project's `.venv` provides, and `uv add` in place of `pip install`.                                 |
+
+No hook protects a branch or blocks git commands that destroy work, such as a force push or `git reset --hard`. To control those commands, use Claude Code [permission rules](https://code.claude.com/docs/en/permissions) or the branch protection of your git host.
 
 ### Enable and disable hooks
 
@@ -115,7 +116,7 @@ The hooks are enabled when you install `natelandau-toolkit`. Two keys in the [co
 
 | Profile              | Hooks that run                                                                                                       |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `minimal`            | `branch-protection`, `protect-secrets`, `protect-system`.                                                            |
+| `minimal`            | `protect-secrets`, `protect-system`.                                                                                 |
 | `standard` (default) | The `minimal` hooks, plus `protect-remote`, `confirm-recursive-rm`, `commit-message`, `config-protection`, `use-uv`. |
 | `strict`             | The same hooks as `standard`.                                                                                        |
 
@@ -128,7 +129,7 @@ The hooks read an optional TOML config file named `natelandau-toolkit.toml`. If 
 - Global scope: put the file at `~/.claude/natelandau-toolkit.toml`. Its settings apply to every project.
 - Project scope: put the file at `<project>/.claude/natelandau-toolkit.toml`. Its settings apply to that project only, and override the global settings key by key. Keys that the project file does not set keep their global values.
 
-A project config file is committed inside the repository that the hooks protect. For this reason, a project file can make safety rules stricter but never less strict. The comments in the file below mark the keys that the hooks read from the global file only.
+A project config file is committed inside the repository that the hooks protect. For this reason, the hooks read the keys that waive a safety check from the global file only. The comments in the file below mark those keys. A project file can change every other key, including `profile` and `disabled_hooks`.
 
 The file below sets every key to its default value. Copy the keys that you want to change.
 
@@ -138,13 +139,12 @@ The file below sets every key to its default value. Copy the keys that you want 
 # The set of hooks that runs: "minimal", "standard", or "strict".
 profile = "standard"
 
-# Hooks to disable in any profile. IDs: branch-protection, protect-secrets,
-# protect-system, protect-remote, confirm-recursive-rm, commit-message,
-# config-protection, use-uv.
+# Hooks to disable in any profile. IDs: protect-secrets, protect-system,
+# protect-remote, confirm-recursive-rm, commit-message, config-protection,
+# use-uv.
 disabled_hooks = []
 
-# Directory trees where the protected-branch rules and the commit message rules
-# do not apply. Destructive git commands stay blocked. GLOBAL FILE ONLY.
+# Directory trees where the commit message rules do not apply. GLOBAL FILE ONLY.
 # The NATELANDAU_TOOLKIT_EXEMPT_PATHS environment variable adds more paths,
 # separated by ":".
 exempt_paths = []                     # for example ["~/repos/notes-vault"]
@@ -154,17 +154,11 @@ exempt_paths = []                     # for example ["~/repos/notes-vault"]
 trusted_remote_hosts = []             # for example ["nas", "*.lan"]
 
 # Commands that read their heredoc text and arguments as data, such as a notes
-# CLI. branch-protection, protect-secrets, and protect-remote do not read the
-# heredoc text as shell commands. protect-secrets and protect-remote also skip
-# the arguments, so do not list a command that runs its arguments, such as
-# docker. Each entry is a command name or an absolute path. The hooks ignore an
+# CLI. protect-secrets and protect-remote do not read that text as shell
+# commands, so do not list a command that runs its arguments, such as docker.
+# Each entry is a command name or an absolute path. The hooks ignore an
 # entry that names a shell. GLOBAL FILE ONLY.
 heredoc_data_commands = []            # for example ["notes-cli"]
-
-[hooks.branch-protection]
-# Branches to protect in addition to main and master, by name or glob.
-# The global and project lists combine, so a project cannot remove a branch.
-protected_branches = []               # for example ["develop", "release/*"]
 
 # Rules for `git commit -m` messages and `gh pr create|edit|merge` titles and
 # bodies. The defaults follow commitlint's config-conventional preset.
