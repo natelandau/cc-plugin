@@ -13,8 +13,8 @@ merges.
 
 ## Guardrails
 
-- Create a backup branch at HEAD before the first rewrite. `git reset --hard <backup>`
-  restores everything.
+- Create a backup branch at HEAD before the first rewrite. `git reset <backup>`
+  restores the commits and keeps the files on disk.
 - The tree must end byte-for-byte identical. The shared procedure enforces this and
   restores on drift.
 - Refuse on a dirty tree; the guarantee covers committed history only.
