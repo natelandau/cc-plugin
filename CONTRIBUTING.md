@@ -161,7 +161,7 @@ Rules for the subject line:
 - No trailing period.
 - No `wip` or `fixup!` marker. The check refuses these markers when you push, not when you commit.
 
-Body lines are also 60 characters maximum. `committed` permits the last word of a line to go over the limit, so a long URL on its own line passes.
+Body lines are also 60 characters maximum. `committed` does not count the last word of a line, in the subject or the body. A long URL on its own line passes, but a subject that is one word too long also passes. Before you commit, count the characters in the subject.
 
 Valid types:
 

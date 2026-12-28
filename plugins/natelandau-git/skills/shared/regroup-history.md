@@ -14,13 +14,16 @@ Do every step in order, then return to the caller.
 
 Commit messages follow the commit conventions in your instructions and the repo's
 tooling (committed, commitlint, commitizen, CONTRIBUTING). Step 3's `--no-verify`
-commits skip the repo's commit-msg hook, so write each message to a file and check it
-before committing:
+commits skip the repo's commit-msg hook, so check every message after Step 2 and before
+Step 3's reset. Write each one to a temp file outside the repo, because a file inside it
+fails Step 4's status check. Then, for each file:
 
-- Hook installed by prek or pre-commit:
+- Measure the line lengths with a command, even when a hook runs: `committed` ignores
+  the last word of a line.
+- Hook installed by prek or pre-commit: also run
   `prek run --stage commit-msg --commit-msg-filename <file>`, or
-  `pre-commit run --hook-stage commit-msg --commit-msg-filename <file>`.
-- No hook: measure the line lengths with a command.
+  `pre-commit run --hook-stage commit-msg --commit-msg-filename <file>`. After the
+  reset, both refuse to run if the branch changed `.pre-commit-config.yaml`.
 
 ## Step 1: Decide whether regrouping helps
 

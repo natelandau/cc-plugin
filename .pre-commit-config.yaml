@@ -70,7 +70,11 @@ repos:
       # lets wip and fixup! commits through
       - id: committed
         name: committed (commits being pushed)
-        args: [--no-wip, --no-fixup, "origin/HEAD..HEAD"]
+        # The pushed ref can differ from the checked-out branch, and ^{commit} resolves an
+        # annotated tag, which committed cannot read. A shell expands the
+        # variable, because prek and pre-commit pass args literally.
+        entry: bash -c 'committed --no-wip --no-fixup "origin/HEAD..${PRE_COMMIT_TO_REF:-HEAD}^{commit}"'
+        args: []
         pass_filenames: false
         always_run: true
         stages: [pre-push]
