@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests._env import EXEMPT_PATHS_VAR
+from tests._helpers import EXEMPT_PATHS_VAR
 
 if TYPE_CHECKING:
     from collections.abc import Callable

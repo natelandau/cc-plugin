@@ -36,27 +36,20 @@ ENV_VAR = "NATELANDAU_TOOLKIT_EXEMPT_PATHS"
 
 @dataclass(frozen=True, slots=True)
 class ExemptRoots:
-    """The exempt directory trees resolved once for one hook invocation.
-
-    Resolved up front and passed down rather than re-read per check, so every
-    guard in one evaluation answers against the same set.
-    """
+    """The usable exempt directory trees from the config and the environment."""
 
     roots: tuple[Path, ...] = ()
 
-    def contains(self, path: str, cwd: str = "") -> bool:
+    def contains(self, path: str) -> bool:
         """Return whether `path` names an exempt root or something inside one.
 
-        A relative `path` is anchored to `cwd` when one is given. Symlinks are
-        resolved on both sides, so a link into an exempt tree is exempt and a
+        Symlinks are resolved on both sides, so a link into an exempt tree is exempt and a
         link out of one is not. Returns False when nothing is configured, which
         keeps the whole lookup off the hot path for anyone who exempts nothing.
         """
         if not self.roots or not path:
             return False
         target = expand_user(path)
-        if not target.is_absolute() and cwd:
-            target = Path(cwd) / target
         return any(is_within_root(target, root) for root in self.roots)
 
 

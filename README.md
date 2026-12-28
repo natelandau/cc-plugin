@@ -90,7 +90,7 @@ claude plugin marketplace remove natelandau-cc-plugin
 
 ## Hooks
 
-A hook is a script that Claude Code runs automatically at a point in a session. The hooks in this marketplace run before each `Read`, `Edit`, `Write`, `NotebookEdit`, and `Bash` tool call. Each hook examines the call and does one of three things:
+A hook is a script that Claude Code runs automatically at a point in a session. The hooks in this marketplace run before each `Read`, `Edit`, `Write`, and `Bash` tool call. Each hook examines the call and does one of three things:
 
 - Allows the call.
 - Blocks the call, and tells Claude the reason.
@@ -129,7 +129,7 @@ The hooks read an optional TOML config file named `natelandau-toolkit.toml`. If 
 - Global scope: put the file at `~/.claude/natelandau-toolkit.toml`. Its settings apply to every project.
 - Project scope: put the file at `<project>/.claude/natelandau-toolkit.toml`. Its settings apply to that project only, and override the global settings key by key. Keys that the project file does not set keep their global values.
 
-A project config file is committed inside the repository that the hooks protect. For this reason, a project file can make safety rules stricter but never less strict. The comments in the file below mark the keys that the hooks read from the global file only.
+A project config file is committed inside the repository that the hooks protect. For this reason, the hooks read the keys that waive a safety check from the global file only. The comments in the file below mark those keys. A project file can change every other key, including `profile` and `disabled_hooks`.
 
 The file below sets every key to its default value. Copy the keys that you want to change.
 

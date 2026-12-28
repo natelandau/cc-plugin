@@ -636,13 +636,13 @@ def test_drop_data_heredocs(
         ("(cd a)\ncat > f <<'EOF'\nrm x\nEOF", False),
     ],
 )
-def test_drop_data_heredocs_keep_runnable(
+def test_drop_data_heredocs_keeps_text_that_can_run(
     bash: ModuleType,
     command: str,
     kept: bool,  # noqa: FBT001
 ) -> None:
-    """Verify keep_runnable keeps each body that could run and drops copied text."""
-    assert ("rm x" in bash.drop_data_heredocs(command, keep_runnable=True)) is kept
+    """Verify a body that could run is kept and copied text is dropped."""
+    assert ("rm x" in bash.drop_data_heredocs(command)) is kept
 
 
 def test_resolve_data_sinks_warns_about_each_dropped_entry(

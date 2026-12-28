@@ -24,7 +24,7 @@ def expand_user(path: str) -> Path:
 
     A command string reaches a hook before the shell has expanded anything, so
     `~/repo/file` still carries its tilde; anchoring it to the cwd instead would
-    point every containment and branch lookup at a path that does not exist.
+    point every containment lookup at a path that does not exist.
     `Path.expanduser` raises for an unknown user or an undeterminable home, so a
     literal `~foo` argument is returned as written rather than propagating.
     """

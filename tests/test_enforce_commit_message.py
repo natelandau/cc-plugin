@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests._env import exempt_env
+from tests._helpers import EXEMPT_PATHS_VAR
 from tests._helpers import bash_payload as _bash
 
 if TYPE_CHECKING:
@@ -505,28 +505,6 @@ def test_block_message_bracket_slug_is_hook_id(
 BAD_SUBJECT = "Reorganized the notes."
 
 
-def _run_with_exempt(
-    hooks_dir: Path, payload: dict[str, Any], exempt: str, home: str
-) -> subprocess.CompletedProcess[str]:
-    """Pipe `payload` through the PreToolUse dispatcher with `exempt` declared an exempt root.
-
-    `home` pins the global config layer and CLAUDE_PROJECT_DIR is dropped, so
-    neither a developer's own toolkit config nor the checkout the suite runs
-    from can decide whether the hook fires.
-    """
-    env: dict[str, str] = {**os.environ, **exempt_env(exempt), "HOME": home}
-    env.pop("CLAUDE_PROJECT_DIR", None)
-    return subprocess.run(
-        [str(hooks_dir / "pretooluse.py")],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-        env=env,
-    )
-
-
 @pytest.mark.parametrize(
     ("template", "case"),
     [
@@ -537,8 +515,8 @@ def _run_with_exempt(
 )
 def test_exempt_commands_skip_the_conventions(
     tmp_path: Path,
-    hooks_dir: Path,
-    empty_home: str,
+    monkeypatch: pytest.MonkeyPatch,
+    run_pretooluse: Callable[[dict[str, Any]], subprocess.CompletedProcess[str]],
     template: str,
     case: str,
 ) -> None:
@@ -548,14 +526,17 @@ def test_exempt_commands_skip_the_conventions(
     payload = {**_bash(template.format(root=root, subject=BAD_SUBJECT)), "cwd": root}
 
     # When invoking the hook with that tree declared an exempt root
-    proc = _run_with_exempt(hooks_dir, payload, root, empty_home)
+    monkeypatch.setenv(EXEMPT_PATHS_VAR, root)
+    proc = run_pretooluse(payload)
 
     # Then it passes through
     assert proc.returncode == 0, f"{case}: stderr={proc.stderr!r}"
 
 
 def test_commit_outside_an_exempt_tree_still_enforced(
-    tmp_path: Path, hooks_dir: Path, empty_home: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_pretooluse: Callable[[dict[str, Any]], subprocess.CompletedProcess[str]],
 ) -> None:
     """Verify the conventions still apply to a repo no exempt root contains."""
     # Given a non-conventional commit aimed at a repo outside every exempt root
@@ -563,7 +544,8 @@ def test_commit_outside_an_exempt_tree_still_enforced(
     payload = {**_bash(command), "cwd": str(tmp_path / "outside")}
 
     # When invoking the hook with the exempt root pointed elsewhere
-    proc = _run_with_exempt(hooks_dir, payload, str(tmp_path / "exempt"), empty_home)
+    monkeypatch.setenv(EXEMPT_PATHS_VAR, str(tmp_path / "exempt"))
+    proc = run_pretooluse(payload)
 
     # Then the message is still blocked
     assert proc.returncode == 2, f"stderr={proc.stderr!r}"
