@@ -4,26 +4,20 @@ from __future__ import annotations
 
 import json
 import shlex
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests._helpers import load_script_module
+from tests._helpers import WALKTHROUGH_SCRIPTS, load_script_module
 
-SCRIPTS_DIR = (
-    Path(__file__).resolve().parent.parent
-    / "plugins"
-    / "natelandau-toolkit"
-    / "skills"
-    / "walkthrough"
-    / "scripts"
-)
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture
 def wb():
     """Load window_bounds.py in-process."""
-    return load_script_module(SCRIPTS_DIR / "window_bounds.py", "wt_window_bounds")
+    return load_script_module(WALKTHROUGH_SCRIPTS / "window_bounds.py", "wt_window_bounds")
 
 
 def _stub_osascript(bin_dir: Path, stdout: str, code: int = 0) -> None:

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from types import ModuleType
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WALKTHROUGH_SCRIPTS = REPO_ROOT / "plugins/natelandau-toolkit/skills/walkthrough/scripts"
 
 
 def load_script_module(script: Path, name: str) -> ModuleType:

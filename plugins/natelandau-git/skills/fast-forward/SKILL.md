@@ -19,8 +19,6 @@ and irreversible once deletions run.
 - Every landing commit is changelog-worthy (Step 4).
 - Confirm the trunk fast-forwarded and holds the work before removing any branch or
   worktree.
-- Every commit follows the user's commit conventions. If a commit-msg hook refuses a
-  message, fix it to the rules the hook lists.
 - Commit only on the feature branch. The trunk moves only through
   `git merge --ff-only`.
 

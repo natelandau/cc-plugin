@@ -10,16 +10,16 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CATALOG = REPO_ROOT / ".claude-plugin" / "marketplace.json"
-# Documented in CLAUDE.md: transfer-context.md predates the frontmatter
-# convention and works via filename fallback. New commands must include it.
-COMMANDS_WITHOUT_FRONTMATTER = frozenset({"transfer-context.md"})
+from tests._helpers import REPO_ROOT
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+CATALOG = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _SHARED_REF_RE = re.compile(r"`\.\./shared/([\w.-]+)`")
 
@@ -40,10 +40,8 @@ def _plugin_glob(pattern: str) -> list[Path]:
 def _parse_frontmatter(text: str) -> dict[str, str] | None:
     """Extract top-level key/value pairs from a YAML frontmatter block.
 
-    Intentionally minimal: handles the flat `key: value` shape every component
-    in this plugin uses, plus indented continuation lines (the `documentation-writer`
-    skill folds its description across two lines). Avoids a PyYAML dep so the
-    test suite free of parsing libraries.
+    Handles flat `key: value` lines plus indented continuation lines, which avoids
+    a PyYAML dependency.
     """
     match = _FRONTMATTER_RE.match(text)
     if not match:
@@ -203,11 +201,7 @@ def test_skill_scripts_are_discovered() -> None:
 @pytest.mark.parametrize("command_path", _command_files(), ids=lambda p: p.name)
 def test_command_has_frontmatter(command_path: Path) -> None:
     """Verify every commands/*.md declares description frontmatter."""
-    # Given a command file (with documented exemptions skipped)
-    if command_path.name in COMMANDS_WITHOUT_FRONTMATTER:
-        pytest.skip(f"{command_path.name}: documented frontmatter exemption")
-
-    # When the frontmatter is parsed
+    # Given a command file
     fields = _parse_frontmatter(command_path.read_text())
 
     # Then it exists and contains a description

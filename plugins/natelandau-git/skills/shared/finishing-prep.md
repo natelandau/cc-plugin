@@ -3,8 +3,9 @@
 Do every step in order, then return to the caller.
 
 - Commit messages follow the commit conventions in your instructions and the repo's
-  tooling (committed, commitlint, commitizen, CONTRIBUTING). If a commit-msg hook
-  refuses a message, fix it to the rules the hook lists.
+  tooling (committed, commitlint, commitizen, CONTRIBUTING). This covers the caller's
+  commits too. If the repo has no commit-msg hook, measure the line lengths with a
+  command before each commit.
 - Every commit here stages the whole tree (`git add -A`) so `pre-commit` hooks see a
   complete tree. If a formatter rewrites files and aborts the commit, re-stage and
   re-commit. Never `--no-verify` here; it belongs only to the partial per-group commits

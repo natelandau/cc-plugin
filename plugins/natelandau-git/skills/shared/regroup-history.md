@@ -13,8 +13,14 @@ The caller passes:
 Do every step in order, then return to the caller.
 
 Commit messages follow the commit conventions in your instructions and the repo's
-tooling (committed, commitlint, commitizen, CONTRIBUTING). Read the rules before Step 3:
-its `--no-verify` commits skip the repo's commit-msg hook.
+tooling (committed, commitlint, commitizen, CONTRIBUTING). Step 3's `--no-verify`
+commits skip the repo's commit-msg hook, so write each message to a file and check it
+before committing:
+
+- Hook installed by prek or pre-commit:
+  `prek run --stage commit-msg --commit-msg-filename <file>`, or
+  `pre-commit run --hook-stage commit-msg --commit-msg-filename <file>`.
+- No hook: measure the line lengths with a command.
 
 ## Step 1: Decide whether regrouping helps
 
@@ -26,8 +32,11 @@ No commit-count threshold; judge the log. If it already reads as a small set of
 coherent commits, report that and return without rewriting. Regroup a sprawl: many tiny
 edits, `wip` or `fixup` commits, back-and-forth corrections.
 
-Also regroup a clean log that has a standalone doc commit documenting code changed on
-this branch. Step 2 folds it into that code's commit.
+Also regroup a clean log that has:
+
+- A message that breaks the commit conventions.
+- A standalone doc commit documenting code changed on this branch. Step 2 folds it into
+  that code's commit.
 
 ## Step 2: Decide the logical groups
 
@@ -60,17 +69,13 @@ git restore --staged .    # unstage so each group commits on its own
 
 # per group, in reading order:
 git add <paths for group>
-git commit --no-verify -m "<message>"
+git commit --no-verify -F <file>   # message already checked
 ```
 
 `--no-verify` because each group is a deliberately incomplete slice (a helper without
 its caller, code without its test): a lint or test hook fails on it and strands the
 branch midway, and a formatter breaks Step 4's byte-identical check. Step 5 runs the
 gate once on the finished tree.
-
-After the last group, if the repo has a commit message linter, run it over
-`<base>..HEAD`, for example `committed <base>..HEAD`. If it refuses a message, run
-`git reset --soft <base>` and rebuild with the message fixed.
 
 Limits on `--no-verify`:
 
