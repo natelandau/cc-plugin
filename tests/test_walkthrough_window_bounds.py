@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._helpers import load_hook_module
+from tests._helpers import load_script_module
 
 SCRIPTS_DIR = (
     Path(__file__).resolve().parent.parent
@@ -23,7 +23,7 @@ SCRIPTS_DIR = (
 @pytest.fixture
 def wb():
     """Load window_bounds.py in-process."""
-    return load_hook_module(SCRIPTS_DIR, "window_bounds.py", "wt_window_bounds")
+    return load_script_module(SCRIPTS_DIR / "window_bounds.py", "wt_window_bounds")
 
 
 def _stub_osascript(bin_dir: Path, stdout: str, code: int = 0) -> None:

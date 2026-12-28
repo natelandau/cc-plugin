@@ -8,7 +8,7 @@
     {
       "name": "natelandau-toolkit",
       "source": "./plugins/natelandau-toolkit",
-      "description": "Safety hooks, refactor and organize reviews, docs writing, branch explainers, and chart critique. Install at user scope."
+      "description": "Refactor and organize reviews, docs writing, branch explainers, and chart critique. Install at user scope."
     },
     {
       "name": "natelandau-git",

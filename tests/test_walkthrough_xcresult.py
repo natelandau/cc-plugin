@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._helpers import load_hook_module
+from tests._helpers import load_script_module
 
 SCRIPTS_DIR = (
     Path(__file__).resolve().parent.parent
@@ -26,7 +26,7 @@ UUID_B = "9F8E7D6C-9F8E-9F8E-9F8E-9F8E7D6C5B4A"
 @pytest.fixture
 def xc():
     """Load xcresult_extract.py in-process."""
-    return load_hook_module(SCRIPTS_DIR, "xcresult_extract.py", "wt_xcresult")
+    return load_script_module(SCRIPTS_DIR / "xcresult_extract.py", "wt_xcresult")
 
 
 def _manifest(*names: tuple[str, str]) -> list[dict]:

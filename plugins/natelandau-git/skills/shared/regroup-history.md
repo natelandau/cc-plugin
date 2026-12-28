@@ -13,9 +13,8 @@ The caller passes:
 Do every step in order, then return to the caller.
 
 Commit messages follow the commit conventions in your instructions and the repo's
-tooling (commitlint, commitizen, CONTRIBUTING). The `enforce_commit_message` hook
-checks each `git commit`; its block message lists the rules in force. `--no-verify`
-does not bypass it, so a rejected message blocks the rewrite midway.
+tooling (committed, commitlint, commitizen, CONTRIBUTING). Read the rules before Step 3:
+its `--no-verify` commits skip the repo's commit-msg hook.
 
 ## Step 1: Decide whether regrouping helps
 
@@ -68,6 +67,10 @@ git commit --no-verify -m "<message>"
 its caller, code without its test): a lint or test hook fails on it and strands the
 branch midway, and a formatter breaks Step 4's byte-identical check. Step 5 runs the
 gate once on the finished tree.
+
+After the last group, if the repo has a commit message linter, run it over
+`<base>..HEAD`, for example `committed <base>..HEAD`. If it refuses a message, run
+`git reset --soft <base>` and rebuild with the message fixed.
 
 Limits on `--no-verify`:
 

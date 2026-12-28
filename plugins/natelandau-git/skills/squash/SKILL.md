@@ -14,8 +14,8 @@ Collapse a finished feature branch (or its worktree) into one commit on the loca
 - Write and commit the squash message without an approval pause; report it.
 - Confirm the squash commit exists and holds the work before deleting any branch or
   worktree.
-- Every commit follows the user's commit conventions. `enforce_commit_message` rejects
-  a message that breaks them; fix it to the rules its block message lists.
+- Every commit follows the user's commit conventions. If a commit-msg hook refuses a
+  message, fix it to the rules the hook lists.
 - The final commit must go through `git merge --squash` then `git commit`; never commit
   on the trunk another way.
 

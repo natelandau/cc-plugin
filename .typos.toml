@@ -2,9 +2,7 @@
     locale = "en-us"
 
     [default.extend-words]
-        nin = "nin"
         udid = "udid"
 
 [files]
-    # Verb data lists British spellings so en-GB subjects are judged too.
-    extend-exclude = ["*_cache", ".venv", "*.verbs.txt"]
+    extend-exclude = ["*_cache", ".venv"]

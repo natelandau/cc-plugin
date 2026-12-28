@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._helpers import load_hook_module
+from tests._helpers import load_script_module
 
 SCRIPTS_DIR = (
     Path(__file__).resolve().parent.parent
@@ -23,7 +23,7 @@ SCRIPTS_DIR = (
 @pytest.fixture
 def encode():
     """Load encode.py in-process."""
-    return load_hook_module(SCRIPTS_DIR, "encode.py", "wt_encode")
+    return load_script_module(SCRIPTS_DIR / "encode.py", "wt_encode")
 
 
 def test_mp4_args_pins_web_safe_encoding(encode):

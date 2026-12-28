@@ -3,8 +3,8 @@
 Do every step in order, then return to the caller.
 
 - Commit messages follow the commit conventions in your instructions and the repo's
-  tooling (commitlint, commitizen, CONTRIBUTING). The `enforce_commit_message` hook
-  checks each `git commit`; its block message lists the rules in force.
+  tooling (committed, commitlint, commitizen, CONTRIBUTING). If a commit-msg hook
+  refuses a message, fix it to the rules the hook lists.
 - Every commit here stages the whole tree (`git add -A`) so `pre-commit` hooks see a
   complete tree. If a formatter rewrites files and aborts the commit, re-stage and
   re-commit. Never `--no-verify` here; it belongs only to the partial per-group commits

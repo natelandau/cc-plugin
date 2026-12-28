@@ -1,15 +1,14 @@
 # natelandau-cc-plugin
 
-A personal [Claude Code](https://code.claude.com) plugin marketplace. It adds safety hooks that block dangerous tool calls, and skills that teach Claude repeatable workflows for git, code review, documentation, and specific frameworks.
+A personal [Claude Code](https://code.claude.com) plugin marketplace. Its skills teach Claude repeatable workflows for git, refactoring, documentation, and specific frameworks.
 
 > [!WARNING]
-> This is a personal toolkit, built for one developer's machine and habits. It is opinionated about tools (uv, ruff, conventional commits), workflows, and what counts as "safe." It changes when those habits change, often without notice and without backward compatibility. Install it to study or fork it, not as a stable dependency. Pin to a tag if you need a fixed version.
+> This is a personal toolkit, built for one developer's machine and habits. It is opinionated about tools (uv, ruff, conventional commits) and workflows. It changes when those habits change, often without notice and without backward compatibility. Install it to study or fork it, not as a stable dependency. Pin to a tag if you need a fixed version.
 
 ## What is in the marketplace
 
 A marketplace is a catalog that Claude Code installs plugins from. This marketplace holds seven plugins. Each plugin is a bundle of components:
 
-- Hooks are scripts that Claude Code runs before a tool call. They can block the call or ask you to approve it.
 - Skills are instruction files that Claude reads when it does a matching task, or when you type the skill's slash command.
 - Subagents are helpers that a skill starts to do one part of its job in a separate context.
 
@@ -17,7 +16,7 @@ Two plugins are for every project. The other five each cover one stack. Every sk
 
 | Plugin                | Recommended scope | Contents                                                                                      |
 | --------------------- | ----------------- | --------------------------------------------------------------------------------------------- |
-| `natelandau-toolkit`  | User          | All hooks, plus skills for refactoring, project review, documentation, and change explainers. |
+| `natelandau-toolkit`  | User          | Skills for refactoring, project review, documentation, and change explainers.                 |
 | `natelandau-git`      | User          | Skills for pull requests, squash and fast-forward merges, commit regrouping, and CI failures. |
 | `natelandau-htmx`     | Local         | A skill for htmx.                                                                             |
 | `natelandau-flask`    | Local         | A skill for Flask 3 applications.                                                             |
@@ -29,11 +28,10 @@ The `natelandau-git` and `natelandau-zensical` plugins depend on `natelandau-too
 
 ## Requirements
 
-The hooks run as Python scripts through [uv](https://docs.astral.sh/uv/). Without uv, the hooks do not run.
-
 - Claude Code.
-- `uv` on your `PATH`. On the first run, uv downloads the Python version that the hooks need (3.14 or later).
 - `git`, for the skills in the `natelandau-git` plugin.
+- The command-line tool of your git host, for `/pull-request`, `/cleanup-branch`, and `/gha`: `gh` for GitHub, `tea` for Gitea and Forgejo, or `glab` for GitLab. The `/gha` skill uses `gh` only.
+- [uv](https://docs.astral.sh/uv/), for the scripts of the `/walkthrough` skill. On the first run, uv downloads the Python version that the scripts need.
 
 ## Install
 
@@ -88,112 +86,6 @@ claude plugin uninstall natelandau-toolkit@natelandau-cc-plugin
 claude plugin marketplace remove natelandau-cc-plugin
 ```
 
-## Hooks
-
-A hook is a script that Claude Code runs automatically at a point in a session. The hooks in this marketplace run before each `Read`, `Edit`, `Write`, and `Bash` tool call. Each hook examines the call and does one of three things:
-
-- Allows the call.
-- Blocks the call, and tells Claude the reason.
-- Asks you to approve the call, with the standard Claude Code permission prompt.
-
-Claude Code runs hooks outside the model, so a hook holds even when Claude tries to work around it. All hooks are in the `natelandau-toolkit` plugin. If a hook fails internally, it allows the call, so a hook error never stops your work.
-
-| Hook                   | What it does                                                                                                                                                                                          |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protect-secrets`      | Blocks reads, edits, writes, and exfiltration of sensitive files, such as `.env` files and credential stores.                                                                                         |
-| `protect-system`       | Blocks shell commands that destroy system files, and removal of a `.git` directory. The hook resolves variables that the command assigns, so `S=~; rm -rf "$S"` is blocked.                           |
-| `protect-remote`       | Asks before remote-host commands: `ssh`, `scp`, `sftp`, remote `rsync`, and `ansible`. Commands to a host in `trusted_remote_hosts` run without a prompt.                                             |
-| `confirm-recursive-rm` | Asks before a recursive delete (`rm -rf` in any flag spelling), unless every target is in a temp directory or is a directory that a tool rebuilds, such as `node_modules`, `.venv`, or `__pycache__`. |
-| `commit-message`       | Blocks a `git commit -m` message, or a `gh pr` title or body, that breaks the rules in `[hooks.commit-message]`.                                                                                      |
-| `config-protection`    | Blocks edits that make a linter, formatter, or typechecker config less strict.                                                                                                                        |
-| `use-uv`               | Blocks nothing. It tells Claude to use `uv run` for a bare `python`, `pytest`, or `ruff` that the project's `.venv` provides, and `uv add` in place of `pip install`.                                 |
-
-No hook protects a branch or blocks git commands that destroy work, such as a force push or `git reset --hard`. To control those commands, use Claude Code [permission rules](https://code.claude.com/docs/en/permissions) or the branch protection of your git host.
-
-### Enable and disable hooks
-
-The hooks are enabled when you install `natelandau-toolkit`. Two keys in the [config file](#configure-hooks) control which hooks run. The `profile` key selects a set of hooks, and the `disabled_hooks` key disables individual hooks in any profile.
-
-| Profile              | Hooks that run                                                                                                       |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `minimal`            | `protect-secrets`, `protect-system`.                                                                                 |
-| `standard` (default) | The `minimal` hooks, plus `protect-remote`, `confirm-recursive-rm`, `commit-message`, `config-protection`, `use-uv`. |
-| `strict`             | The same hooks as `standard`.                                                                                        |
-
-To disable all hooks, disable the `natelandau-toolkit` plugin with `/plugin disable`. This also disables the skills in that plugin.
-
-### Configure hooks
-
-The hooks read an optional TOML config file named `natelandau-toolkit.toml`. If there is no config file, the hooks use their defaults. The location of the file sets its scope:
-
-- Global scope: put the file at `~/.claude/natelandau-toolkit.toml`. Its settings apply to every project.
-- Project scope: put the file at `<project>/.claude/natelandau-toolkit.toml`. Its settings apply to that project only, and override the global settings key by key. Keys that the project file does not set keep their global values.
-
-A project config file is committed inside the repository that the hooks protect. For this reason, the hooks read the keys that waive a safety check from the global file only. The comments in the file below mark those keys. A project file can change every other key, including `profile` and `disabled_hooks`.
-
-The file below sets every key to its default value. Copy the keys that you want to change.
-
-```toml
-# ~/.claude/natelandau-toolkit.toml
-
-# The set of hooks that runs: "minimal", "standard", or "strict".
-profile = "standard"
-
-# Hooks to disable in any profile. IDs: protect-secrets, protect-system,
-# protect-remote, confirm-recursive-rm, commit-message, config-protection,
-# use-uv.
-disabled_hooks = []
-
-# Directory trees where the commit message rules do not apply. GLOBAL FILE ONLY.
-# The NATELANDAU_TOOLKIT_EXEMPT_PATHS environment variable adds more paths,
-# separated by ":".
-exempt_paths = []                     # for example ["~/repos/notes-vault"]
-
-# Hosts that protect-remote allows without a prompt: hostnames, ssh aliases,
-# IP addresses, or globs. GLOBAL FILE ONLY.
-trusted_remote_hosts = []             # for example ["nas", "*.lan"]
-
-# Commands that read their heredoc text and arguments as data, such as a notes
-# CLI. protect-secrets and protect-remote do not read that text as shell
-# commands, so do not list a command that runs its arguments, such as docker.
-# Each entry is a command name or an absolute path. The hooks ignore an
-# entry that names a shell. GLOBAL FILE ONLY.
-heredoc_data_commands = []            # for example ["notes-cli"]
-
-# Rules for `git commit -m` messages and `gh pr create|edit|merge` titles and
-# bodies. The defaults follow commitlint's config-conventional preset.
-# A project file can make these rules less strict.
-[hooks.commit-message]
-format = "conventional"               # "none" skips the type and format checks
-types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
-require_scope = false                 # require a (scope) after the type
-max_subject_length = 100              # first line, with type and scope; 0 = no limit
-max_body_line_length = 0              # 0 = no limit; URL lines and git trailers are exempt
-subject_case = "lower-first"          # "any" allows an uppercase first letter
-forbid_trailing_punctuation = true    # block a subject that ends with ".", "!", or "?"
-forbid_wip_subject = true             # block a subject that starts with WIP or Draft
-force_imperative = false              # block "added", "fixing", "bumps" as the first word
-forbidden_patterns = []               # regexes; a match anywhere blocks the command
-check_pr_titles = true                # apply the subject rules to PR titles
-```
-
-The `force_imperative` option reads its verb list from `hooks/pretooluse/enforce_commit_message.verbs.txt` in the plugin directory. An update replaces that directory, so a local edit to the file does not survive an update.
-
-#### Project rules files
-
-A project can add its own block rules to four hooks: `protect-secrets`, `protect-system`, `protect-remote`, and `config-protection`. Put the rules in `<project>/.claude/natelandau-toolkit/<hook>.rules.toml`, where `<hook>` is the name of the hook's built-in rules file. Project rules add blocks and never remove a built-in rule.
-
-```toml
-# <project>/.claude/natelandau-toolkit/protect_secrets.rules.toml
-[[rule]]
-id      = "acme-prod-conf"
-reason  = "production secrets live in this file"
-field   = "file_path"
-pattern = 'acme-prod\.conf$'
-```
-
-A `protect-remote` rule can also set `action = "ask"` or `action = "block"`. The default is `block`. The example config file, `hooks/natelandau-toolkit.toml.example` in the plugin directory, documents the full rule schema.
-
 ## Skills
 
 A skill is a set of instructions that Claude reads before it does a task. Each skill in this marketplace starts in one of two ways:
@@ -229,7 +121,7 @@ The git skills work on your local repository. Only `/pull-request` pushes a bran
 | `/regroup-commits` | Manual | Regroups the branch's commits into fewer reviewable commits. The resulting code does not change.                                         |
 | `/gha`             | Manual | Finds the root cause of a GitHub Actions failure.                                                                                        |
 
-These skills write commit messages to your own commit conventions. To enforce a format, configure the [commit message rules](#commit-message-rules).
+These skills write commit messages to your own commit conventions. To enforce a format, add a commit message linter such as [committed](https://github.com/crate-ci/committed) to your repository's git hooks.
 
 ### Stack plugins
 
@@ -247,7 +139,7 @@ Each stack skill starts automatically wherever its plugin is enabled.
 
 The skills in a plugin are enabled when you install the plugin. Claude Code's `skillOverrides` setting does not apply to plugin skills, so use one of these methods:
 
-- To disable every skill in a plugin, run `/plugin disable` and select the plugin. If you disable `natelandau-toolkit`, its hooks stop too.
+- To disable every skill in a plugin, run `/plugin disable` and select the plugin.
 - To stop Claude from running one skill, add a deny rule for it to `permissions.deny` in your Claude Code settings:
 
     ```json
@@ -273,7 +165,7 @@ The skills start these subagents for part of their work. Each subagent runs in i
 
 ## Contributing
 
-This is a personal project, but the internals are documented for anyone who forks it. See [CONTRIBUTING.md](CONTRIBUTING.md) for the architecture, the hook plugin contract, the tests, and how to add a component.
+This is a personal project, but the internals are documented for anyone who forks it. See [CONTRIBUTING.md](CONTRIBUTING.md) for the repository layout, the checks, and how to add a component.
 
 ## License
 
