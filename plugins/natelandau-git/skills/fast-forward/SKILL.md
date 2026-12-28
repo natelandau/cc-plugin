@@ -19,9 +19,6 @@ and irreversible once deletions run.
 - Every landing commit is changelog-worthy (Step 4).
 - Confirm the trunk fast-forwarded and holds the work before removing any branch or
   worktree.
-- Every commit follows the user's commit conventions. `enforce_commit_message` rejects
-  a message that breaks them; fix it to the rules its block message lists.
-  `--no-verify` does not bypass it.
 - Commit only on the feature branch. The trunk moves only through
   `git merge --ff-only`.
 

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 console = Console()
 PYPROJECT = Path("pyproject.toml")
 PY_SRC_PATHS = (
-    Path(_) for _ in ("plugins/", "tests/", "duties.py", "scripts/", "hooks/") if Path(_).exists()
+    Path(_) for _ in ("plugins/", "tests/", "duties.py", "scripts/") if Path(_).exists()
 )
 PY_SRC_LIST = tuple(str(_) for _ in PY_SRC_PATHS)
 SH_SRC_LIST = tuple(

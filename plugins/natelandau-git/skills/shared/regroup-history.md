@@ -13,9 +13,17 @@ The caller passes:
 Do every step in order, then return to the caller.
 
 Commit messages follow the commit conventions in your instructions and the repo's
-tooling (commitlint, commitizen, CONTRIBUTING). The `enforce_commit_message` hook
-checks each `git commit`; its block message lists the rules in force. `--no-verify`
-does not bypass it, so a rejected message blocks the rewrite midway.
+tooling (committed, commitlint, commitizen, CONTRIBUTING). Step 3's `--no-verify`
+commits skip the repo's commit-msg hook, so check every message after Step 2 and before
+Step 3's reset. Write each one to a temp file outside the repo, because a file inside it
+fails Step 4's status check. Then, for each file:
+
+- Measure the line lengths with a command, even when a hook runs: `committed` ignores
+  the last word of a line.
+- Hook installed by prek or pre-commit: also run
+  `prek run --stage commit-msg --commit-msg-filename <file>`, or
+  `pre-commit run --hook-stage commit-msg --commit-msg-filename <file>`. After the
+  reset, both refuse to run if the branch changed `.pre-commit-config.yaml`.
 
 ## Step 1: Decide whether regrouping helps
 
@@ -27,8 +35,11 @@ No commit-count threshold; judge the log. If it already reads as a small set of
 coherent commits, report that and return without rewriting. Regroup a sprawl: many tiny
 edits, `wip` or `fixup` commits, back-and-forth corrections.
 
-Also regroup a clean log that has a standalone doc commit documenting code changed on
-this branch. Step 2 folds it into that code's commit.
+Also regroup a clean log that has:
+
+- A message that breaks the commit conventions.
+- A standalone doc commit documenting code changed on this branch. Step 2 folds it into
+  that code's commit.
 
 ## Step 2: Decide the logical groups
 
@@ -61,7 +72,7 @@ git restore --staged .    # unstage so each group commits on its own
 
 # per group, in reading order:
 git add <paths for group>
-git commit --no-verify -m "<message>"
+git commit --no-verify -F <file>   # message already checked
 ```
 
 `--no-verify` because each group is a deliberately incomplete slice (a helper without

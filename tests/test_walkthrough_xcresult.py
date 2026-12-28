@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import json
 import shlex
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests._helpers import load_hook_module
+from tests._helpers import WALKTHROUGH_SCRIPTS, load_script_module
 
-SCRIPTS_DIR = (
-    Path(__file__).resolve().parent.parent
-    / "plugins"
-    / "natelandau-toolkit"
-    / "skills"
-    / "walkthrough"
-    / "scripts"
-)
+if TYPE_CHECKING:
+    from pathlib import Path
 
 UUID_A = "1A2B3C4D-1A2B-1A2B-1A2B-1A2B3C4D5E6F"
 UUID_B = "9F8E7D6C-9F8E-9F8E-9F8E-9F8E7D6C5B4A"
@@ -26,7 +20,7 @@ UUID_B = "9F8E7D6C-9F8E-9F8E-9F8E-9F8E7D6C5B4A"
 @pytest.fixture
 def xc():
     """Load xcresult_extract.py in-process."""
-    return load_hook_module(SCRIPTS_DIR, "xcresult_extract.py", "wt_xcresult")
+    return load_script_module(WALKTHROUGH_SCRIPTS / "xcresult_extract.py", "wt_xcresult")
 
 
 def _manifest(*names: tuple[str, str]) -> list[dict]:

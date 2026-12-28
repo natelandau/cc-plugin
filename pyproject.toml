@@ -79,7 +79,7 @@
     fix            = true
     line-length    = 100
     output-format  = "grouped"
-    src            = ["hooks", "tests"]
+    src            = ["tests"]
     target-version = "py314"
 
     [tool.ruff.lint]
@@ -110,8 +110,6 @@
             "D101",    # Missing docstring in public class (test fixture dataclasses)
             "D102",    # Missing docstring in public method
             "D103",    # Missing docstring in public function (test helpers)
-            "ERA001",  # Commented out code
-            "PERF401", # Use list.extend (clarity wins in test setup)
             "PGH003",  # Use specific rule codes when ignoring type issues
             "PLR0913", # Too many arguments
             "PLR2004", # Magic value used in comparison
@@ -142,11 +140,6 @@
         line-ending               = "auto"
         quote-style               = "double"
         skip-magic-trailing-comma = false
-
-[tool.ty.environment]
-    # `lib.*` only resolves with the hooks dir on sys.path, which importers insert
-    # at runtime. Entry scripts are PEP 723 and set their own root in-script.
-    extra-paths = ["plugins/natelandau-toolkit/hooks"]
 
 [tool.ty.terminal]
     error-on-warning = true

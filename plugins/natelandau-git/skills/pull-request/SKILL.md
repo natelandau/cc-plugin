@@ -13,7 +13,8 @@ and lead block are the future squash commit.
 - Push the feature branch only; the PR request authorizes that push. Never push the
   trunk, never merge.
 - Title and lead block land in `git log` byte for byte, so write them to the user's
-  commit conventions. If rejected, fix them to the rules the block message lists.
+  commit conventions. No git hook checks them: measure the title and each lead block
+  line with a command before creating the PR.
 - Every claim in the description is true of this branch and visible in the diff. No
   future work, open questions, or speculation.
 - A repo PR template replaces the default shape.
