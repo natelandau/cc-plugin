@@ -48,8 +48,9 @@ disabled_hooks = []
 # CLI that reads a page body from stdin with `--body-file - <<'EOF'`. The hooks
 # read the text of any other heredoc as shell commands, so protect-secrets
 # blocks prose such as "cat .env", and protect-remote asks about prose such as
-# "ssh nas". Both obey this list. They always check the program text of an interpreter (python3, node, ruby,
-# perl), even if the list names that interpreter.
+# "ssh nas". Both obey this list. They always check the program text of an
+# interpreter (python3, node, ruby, perl), even if the list names that
+# interpreter.
 #
 # For a command in this list, protect-secrets and protect-remote also skip the
 # arguments, as in `notes-cli add --title "correct the ssh docs"`. They always

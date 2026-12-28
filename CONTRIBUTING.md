@@ -96,8 +96,8 @@ plugins/natelandau-toolkit/                   Core plugin
       use_uv.py
     stop/ posttooluse/ sessionstart/ sessionend/   Empty noop stages (each has a _registry.py)
     lib/                                      Shared library: dispatch, config, io, rules,
-                                              profiles, bash, paths, exempt_paths, state,
-                                              transcript
+                                              profiles, bash, paths, exempt_paths,
+                                              remote_hosts, state, transcript
   skills/<name>/SKILL.md                      Skill entry files
   skills/shared/*.md                          Procedure shared by this plugin's skills
   commands/<name>.md                          Slash commands
