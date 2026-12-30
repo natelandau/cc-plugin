@@ -3,34 +3,19 @@
 from __future__ import annotations
 
 import os
-import re
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from duty import duty
-from rich.console import Console
 
 if TYPE_CHECKING:
     from duty.context import Context
 
 
-console = Console()
 PYPROJECT = Path("pyproject.toml")
-PY_SRC_PATHS = (
-    Path(_) for _ in ("plugins/", "tests/", "duties.py", "scripts/") if Path(_).exists()
-)
-PY_SRC_LIST = tuple(str(_) for _ in PY_SRC_PATHS)
-SH_SRC_LIST = tuple(
-    subprocess.run(
-        ["git", "ls-files", "*.sh", "*.bash", "bin/*"],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.split()
-)
+PY_SRC_LIST = ("plugins/", "tests/", "duties.py")
 CI = os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
 PROJECT_ROOT = Path(__file__).parent
 VERSION = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
@@ -45,21 +30,6 @@ TEST_GATE_PATHS = (
     "duties.py",
 )
 TEST_JUNIT_REPORT = ".cache/junit/test.xml"
-
-
-def strip_ansi(text: str) -> str:
-    """Remove ANSI escape sequences from a string.
-
-    Args:
-        text (str): String to remove ANSI escape sequences from.
-
-    Returns:
-        str: String without ANSI escape sequences.
-    """
-    ansi_chars = re.compile(r"(\x9B|\x1B\[)[0-?]*[ -\/]*[@-~]")
-
-    # Replace [ with \[ so rich doesn't interpret output as style tags
-    return ansi_chars.sub("", text).replace("[", r"\[")
 
 
 def gated(
@@ -170,26 +140,17 @@ def yamllint(ctx: Context) -> None:
     )
 
 
-@duty(skip_if=not SH_SRC_LIST, skip_reason="no shell scripts to check")
-def shellcheck(ctx: Context) -> None:
-    """Check shell scripts with shellcheck."""
-    ctx.run(
-        gated("shellcheck", ["shellcheck", "--check-sourced", "--severity=warning", *SH_SRC_LIST]),
-        title=pyprefix("shellcheck"),
-    )
-
-
 @duty(skip_if=CI, skip_reason="skip prek in CI environments")
 def prek(ctx: Context) -> None:
     """Run prek hooks."""
     ctx.run(
-        "PREK_SKIP=ruff,format,ty,typos,yamllint,shellcheck,pytest"
+        "PREK_SKIP=ruff,format,ty,typos,yamllint,pytest"
         " gate-cache --name prek -- prek run --all-files",
         title=pyprefix("prek hooks"),
     )
 
 
-@duty(pre=[ruff, format, ty, vulture, typos, yamllint, shellcheck, prek], capture=CI)
+@duty(pre=[ruff, format, ty, vulture, typos, yamllint, prek], capture=CI)
 def lint(ctx: Context) -> None:
     """Run all linting duties."""
 

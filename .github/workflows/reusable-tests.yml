@@ -3,12 +3,6 @@ name: "Reusable Tests"
 
 on:
     workflow_call:
-        inputs:
-            run-coverage:
-                description: "Run coverage"
-                required: false
-                type: boolean
-                default: false
 
 jobs:
     test-python-code:

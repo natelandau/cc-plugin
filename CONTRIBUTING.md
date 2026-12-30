@@ -44,7 +44,7 @@ The pages you need most are plugins-reference, skills, and sub-agents.
 The gates are [duty](https://pawamoy.github.io/duty/) tasks in `duties.py`. CI and the git hooks run the same tasks, so run them before every commit:
 
 ```bash
-# All linters: ruff, format check, ty, vulture, typos, yamllint, shellcheck, and the other prek hooks
+# All linters: ruff, format check, ty, vulture, typos, yamllint, and the other prek hooks
 uv run duty lint
 
 # Full test suite with coverage
@@ -145,7 +145,7 @@ A plugin is the unit that a user turns on per repository, so add one for a stack
 
 ## Commit conventions
 
-Every commit message and pull request title in this repository must follow conventional-commit format. The `committed` git hook checks each message when you commit, and checks every commit on the branch again when you push. Its rules are in `committed.toml`. The `pr-linter` workflow checks the type and the first letter of each pull request title.
+Every commit message and pull request title in this repository must follow conventional-commit format. The `committed` git hook checks each message when you commit, and checks every commit on the branch again when you push. Its rules are in `committed.toml`. A squash merge turns the title of a pull request, and the text above its first heading, into the commit message. The `pr-linter` workflow applies the same rules to both, and also refuses a title that is longer than 60 characters or starts its subject with an uppercase letter.
 
 The required format is:
 

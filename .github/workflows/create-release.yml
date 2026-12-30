@@ -20,7 +20,6 @@ permissions:
 jobs:
     run-tests:
         uses: ./.github/workflows/reusable-tests.yml
-        secrets: inherit
 
     autorelease:
         name: Create Release

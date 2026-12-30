@@ -2,15 +2,16 @@
 name: Pull Request Linter
 
 on:
-    pull_request_target:
+    pull_request:
         types:
             - opened
             - edited
+            - reopened
             - synchronize
         branches:
             - main
 
-permissions: # added using https://github.com/step-security/secure-workflows
+permissions:
     contents: read
 
 concurrency:
@@ -19,32 +20,37 @@ concurrency:
 
 jobs:
     lint:
-        permissions:
-            pull-requests: read # for amannn/action-semantic-pull-request to analyze PRs
-            statuses: write # for amannn/action-semantic-pull-request to mark status of analyzed PR
+        # Dependabot writes long descriptions that no one edits
+        if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
         runs-on: ubuntu-latest
 
         steps:
-            - name: Lint Pull Request
-              uses: amannn/action-semantic-pull-request@v6
-              with:
-                  validateSingleCommit: true
-                  wip: true
-                  types: |
-                      fix
-                      feat
-                      docs
-                      style
-                      refactor
-                      perf
-                      test
-                      build
-                      ci
-                  requireScope: false
-                  subjectPattern: ^(?![A-Z]).+$
-                  subjectPatternError: |
-                      The subject "{subject}" found in the pull request title "{title}"
-                      didn't match the configured pattern. Please ensure that the subject
-                      doesn't start with an uppercase character.
+            - name: Checkout repository
+              uses: actions/checkout@v7
+
+            - name: Setup Python, uv, and the package
+              uses: ./.github/actions/setup_python_env
+
+            # A squash merge turns the title and the text above the first heading into the
+            # commit message. Env vars keep that text out of the script, where it could run.
+            - name: Check the title and opening text
+              shell: bash
               env:
-                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  TITLE: ${{ github.event.pull_request.title }}
+                  BODY: ${{ github.event.pull_request.body }}
+              run: |
+                  failed=0
+                  # committed does not count a line's last word or check the first letter
+                  if (( ${#TITLE} > 60 )); then
+                      echo "::error::The title is ${#TITLE} characters, over the limit of 60"
+                      failed=1
+                  fi
+                  if [[ "$TITLE" =~ ^[^:]+:\ [A-Z] ]]; then
+                      echo "::error::The title's subject must start with a lowercase letter"
+                      failed=1
+                  fi
+
+                  message="$RUNNER_TEMP/message"
+                  printf '%s\n\n%s\n' "$TITLE" "$BODY" | tr -d '\r' | sed '/^#\{1,6\} /,$d' > "$message"
+                  uv run prek run committed --stage commit-msg --commit-msg-filename "$message" || failed=1
+                  exit "$failed"
