@@ -1,3 +1,26 @@
+## v1.0.0 (2026-12-30)
+
+### BREAKING CHANGE
+
+- the toolkit no longer blocks or approves
+any tool call, and ignores natelandau-toolkit.toml. Use
+permission rules to protect files and commands, and a commit
+message linter such as committed to enforce a format.
+- nothing in the toolkit now blocks edits,
+commits, or merges on main, or destructive git commands. Use
+permission rules or your git host's branch protection
+instead. The [hooks.branch-protection] settings are ignored.
+
+### Feat
+
+- **toolkit**: remove all hooks (#31)
+- **hooks**: remove the branch-protection hook (#30)
+
+### Fix
+
+- **hooks**: stop flagging text given to notes commands (#29)
+- **branch-protection**: explain unresolved write targets (#28)
+
 ## v0.30.1 (2026-12-04)
 
 ### Fix
