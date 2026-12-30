@@ -77,6 +77,9 @@ Break a long noun chain with a preposition, such as of, on, in, or for.
 | 3.6  | Use the active voice. In descriptive text, the passive is legal only when the agent is unknown.                                           |
 | 3.7  | Describe an action with a verb, not a noun. Write "compress the file", not "perform compression of the file".                             |
 
+This skill extends Rule 3.6: in descriptive text, the passive is also legal when the
+agent does not matter to the reader, as in "The file is created on first run."
+
 The approved modals are can, will, and must. The banned modals are should, would,
 may, might, and could. The standard rejects "could" even for possibility, so write
 "data loss can occur", never "could occur". This matters twice over for

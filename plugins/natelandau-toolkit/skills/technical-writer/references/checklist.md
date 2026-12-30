@@ -49,8 +49,9 @@ is a violation.
 
 6. **Classification.** Each passage is cleanly procedural or descriptive.
    Procedures use the imperative, and descriptions never do.
-7. **Voice.** For every passive sentence, confirm that the agent is truly unknown
-   and the passage is descriptive. Otherwise make it active (Rule 3.6).
+7. **Voice.** For every passive sentence, confirm that the passage is descriptive
+   and the agent is unknown or does not matter to the reader. Otherwise make it active
+   (Rule 3.6, as extended in ste-rules.md).
 8. **Condition placement.** Every "if" and "when" stands before its command, with a
    comma (Rule 5.4).
 9. **Synonym rotation.** One term per concept across the whole document

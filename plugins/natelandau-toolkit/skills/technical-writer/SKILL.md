@@ -185,8 +185,9 @@ These apply to every sentence:
 
 - Verb forms (3.1 to 3.7): infinitive, imperative, simple present, simple past, simple
   future, past participle as adjective. No perfect tense, no "-ing" form as a verb.
-  Active voice. Passive only in descriptive text with an unknown actor. Describe an
-  action with a verb: "compress the file", not "perform compression of the file".
+  Active voice. Passive only in descriptive text, when the actor is unknown or does not
+  matter to the reader. Describe an action with a verb: "compress the file", not
+  "perform compression of the file".
 - Modals (3.2): approved can, will, must. Banned should, would, may, might, could. "Data
   loss can occur", never "could occur". Convert with the modal ladder below.
 - One name per item (1.11, 9.4): one term per concept, everywhere.
@@ -223,7 +224,7 @@ irreversible migrations, and dangerous API options. Illustration:
 | You wrote                          | Write instead                                              |
 | ---------------------------------- | ---------------------------------------------------------- |
 | should (requirement)               | must                                                       |
-| should (recommendation)            | Delete it, or state it as a fact: "X is better because Y." |
+| should (recommendation)            | we recommend: "We recommend X because Y."                  |
 | may, might, or could (possibility) | can                                                        |
 | may (permission)                   | can                                                        |
 | would (hypothetical)               | Restructure: "If X occurs, Y occurs."                      |
@@ -295,7 +296,7 @@ example, never chatty phrasing.
 
 - "You" for the reader, "we" for shared actions. No "I" outside an opinionated guide.
 - Active voice, present tense: "The API returns a token." Passive only when the actor is
-  unknown or beside the point: "The file is created on first run."
+  unknown or does not matter to the reader: "The file is created on first run."
 - Positive form: "the build fails without a token", not "the build will not succeed
   unless a token is present".
 - Definite assertions for what you verified against the code. A hedge says you did not

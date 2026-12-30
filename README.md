@@ -76,6 +76,12 @@ claude plugin update natelandau-toolkit@natelandau-cc-plugin
 claude plugin update natelandau-git@natelandau-cc-plugin
 ```
 
+Each local-scope install keeps its own version, and the commands above do not update it. To update a local-scope plugin, go to the directory of each repository where you installed it, and run the command for that plugin there. For example, to update the htmx plugin:
+
+```shell
+claude plugin update natelandau-htmx@natelandau-cc-plugin --scope local
+```
+
 ### Uninstall
 
 Remove each plugin, then remove the marketplace. Remove a local-scope plugin from inside the repository where you installed it.

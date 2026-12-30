@@ -188,7 +188,7 @@ Per batch:
 
 1. Apply it.
 2. Re-run the gates. Deep: dispatch `natelandau-toolkit:test-runner` again. Quick: run
-   the suite, and pre-commit if configured, inline.
+   the project's gates inline.
 3. `GREEN`: commit with a message naming the technique ("remove dead code in <area>").
    `RED`: undo only this batch's edits, file by file, stop, and report the failure.
    Never use a tree-wide reset, restore, or clean: it also discards earlier batches
