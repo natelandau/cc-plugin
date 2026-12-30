@@ -29,6 +29,7 @@ TEST_GATE_PATHS = (
     "uv.lock",
     "duties.py",
 )
+PLUGIN_ROOTS = tuple(sorted(path for path in Path("plugins").iterdir() if path.is_dir()))
 TEST_JUNIT_REPORT = ".cache/junit/test.xml"
 
 
@@ -140,6 +141,28 @@ def yamllint(ctx: Context) -> None:
     )
 
 
+@duty(skip_if=CI, skip_reason="skip plugin validation in CI, which has no claude command")
+def validate(ctx: Context) -> None:
+    """Validate the marketplace and plugin manifests with Claude Code."""
+    ctx.run(
+        gated(
+            "validate-marketplace",
+            ["claude", "plugin", "validate", ".", "--strict"],
+            paths=(".claude-plugin/", "plugins/"),
+        ),
+        title="validate marketplace",
+    )
+    for root in PLUGIN_ROOTS:
+        ctx.run(
+            gated(
+                f"validate-{root.name}",
+                ["claude", "plugin", "validate", str(root), "--strict"],
+                paths=(f"{root}/",),
+            ),
+            title=f"validate {root.name}",
+        )
+
+
 @duty(skip_if=CI, skip_reason="skip prek in CI environments")
 def prek(ctx: Context) -> None:
     """Run prek hooks."""
@@ -150,7 +173,7 @@ def prek(ctx: Context) -> None:
     )
 
 
-@duty(pre=[ruff, format, ty, vulture, typos, yamllint, prek], capture=CI)
+@duty(pre=[ruff, format, ty, vulture, typos, yamllint, validate, prek], capture=CI)
 def lint(ctx: Context) -> None:
     """Run all linting duties."""
 

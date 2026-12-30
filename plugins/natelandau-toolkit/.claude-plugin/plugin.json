@@ -1,7 +1,7 @@
 {
   "name": "natelandau-toolkit",
   "version": "1.0.0",
-  "description": "Refactor and organize reviews, docs writing, branch explainers, and chart critique. Install at user scope.",
+  "description": "Skills for writing docs and agent prompts, refactoring, project reviews, change explainers, UI walkthroughs, and chart critique. Install at user scope.",
   "author": {
     "name": "Nathaniel Landau"
   }

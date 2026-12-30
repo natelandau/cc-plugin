@@ -70,10 +70,6 @@ def _skill_scripts() -> list[Path]:
     return _plugin_glob("skills/*/scripts/*.py")
 
 
-def _command_files() -> list[Path]:
-    return _plugin_glob("commands/*.md")
-
-
 def _agent_files() -> list[Path]:
     return _plugin_glob("agents/*.md")
 
@@ -196,17 +192,6 @@ def test_skill_scripts_are_discovered() -> None:
 
     # Then at least one script exists
     assert scripts, "no skill scripts found in plugins/*/skills/*/scripts/*.py"
-
-
-@pytest.mark.parametrize("command_path", _command_files(), ids=lambda p: p.name)
-def test_command_has_frontmatter(command_path: Path) -> None:
-    """Verify every commands/*.md declares description frontmatter."""
-    # Given a command file
-    fields = _parse_frontmatter(command_path.read_text())
-
-    # Then it exists and contains a description
-    assert fields is not None, f"{command_path}: missing YAML frontmatter"
-    assert "description" in fields, f"{command_path}: frontmatter missing 'description'"
 
 
 @pytest.mark.parametrize("agent_path", _agent_files(), ids=lambda p: p.stem)

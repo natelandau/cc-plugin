@@ -8,7 +8,7 @@
     {
       "name": "natelandau-toolkit",
       "source": "./plugins/natelandau-toolkit",
-      "description": "Refactor and organize reviews, docs writing, branch explainers, and chart critique. Install at user scope."
+      "description": "Skills for writing docs and agent prompts, refactoring, project reviews, change explainers, UI walkthroughs, and chart critique. Install at user scope."
     },
     {
       "name": "natelandau-git",
