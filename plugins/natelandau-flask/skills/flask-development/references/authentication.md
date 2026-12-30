@@ -46,7 +46,7 @@ def register():
 
     form = RegistrationForm()
     if form.validate_on_submit():
-        user = create_user(email=form.email.data, password=form.password.data)
+        user = create_user(email=form.email.data, password=form.password.data)  # betterleaks:allow
         flash("Registration successful! Please log in.", "success")
         return redirect(url_for("auth.login"))
 

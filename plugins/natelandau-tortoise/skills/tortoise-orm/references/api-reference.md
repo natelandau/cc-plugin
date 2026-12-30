@@ -65,8 +65,8 @@ Required when generating Pydantic models before full ORM init (e.g., at module l
 | Database | URL Format |
 |----------|-----------|
 | SQLite | `sqlite:///path/to/db.sqlite3` or `sqlite://:memory:` |
-| PostgreSQL | `postgres://user:pass@host:5432/database` (also `asyncpg://`, `psycopg://`) |
-| MySQL | `mysql://user:pass@host:3306/database` |
+| PostgreSQL | `postgres://user:pass@host:5432/database` (also `asyncpg://`, `psycopg://`) <!-- betterleaks:allow --> |
+| MySQL | `mysql://user:pass@host:3306/database` <!-- betterleaks:allow --> |
 | MSSQL | `mssql://user:pass@host:1433/database?driver=...` |
 
 ---
