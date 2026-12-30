@@ -16,7 +16,7 @@ Two plugins are for every project. The other five each cover one stack. Every sk
 
 | Plugin                | Recommended scope | Contents                                                                                      |
 | --------------------- | ----------------- | --------------------------------------------------------------------------------------------- |
-| `natelandau-toolkit`  | User          | Skills for refactoring, project review, documentation, and change explainers.                 |
+| `natelandau-toolkit`  | User          | Skills for docs, agent prompts, refactoring, project review, change explainers, UI walkthroughs, and charts. |
 | `natelandau-git`      | User          | Skills for pull requests, squash and fast-forward merges, commit regrouping, and CI failures. |
 | `natelandau-htmx`     | Local         | A skill for htmx.                                                                             |
 | `natelandau-flask`    | Local         | A skill for Flask 3 applications.                                                             |

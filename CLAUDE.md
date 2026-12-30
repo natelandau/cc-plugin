@@ -12,7 +12,7 @@ component or plugin.
 ## Gates
 
 ```bash
-uv run duty lint     # ruff, format check, ty, vulture, typos, yamllint, prek hooks
+uv run duty lint     # ruff, format check, ty, vulture, typos, yamllint, plugin validate, prek
 uv run duty test     # full suite; extra args go to pytest
 uv run ruff format . # apply formatting (duty format only checks)
 ```
@@ -27,20 +27,21 @@ committing a change to any of those.
 - Run `gate-cache --skill` before adding or changing a gate in `duties.py`. A scoped
   gate (`PY_GATE_PATHS`, `TEST_GATE_PATHS`) must list every tracked file it reads.
 
-## Skills, commands, agents
+## Skills and agents
 
-- Before writing or changing a skill, command, agent, or manifest, fetch the current
+- Before writing or changing a skill, agent, or manifest, fetch the current
   page (plugins-reference, skills, sub-agents) from
   <https://code.claude.com/docs/llms.txt> instead of working from memory.
-- Write or revise a skill, command, agent, or CLAUDE.md with the
+- Write every slash command as a skill, not in `commands/`.
+- Write or revise a skill, agent, or CLAUDE.md with the
   `natelandau-toolkit:prompt-writer` skill.
 - A skill's entry file is `skills/<name>/SKILL.md`; its folder name must match its
   `name` field, and its description starts "Use when ...".
 - Skills reference bundled scripts through `${CLAUDE_SKILL_DIR}`, not
   `CLAUDE_PLUGIN_ROOT`. Each script is executable, stdlib only, and starts with the
   `uv run --script` shebang and a PEP 723 block.
-- Every model-invocable skill or command costs context in every session with its
-  plugin. Run-on-request components get `disable-model-invocation: true`; agent
+- Every model-invocable skill costs context in every session with its
+  plugin. Run-on-request skills get `disable-model-invocation: true`; agent
   descriptions stay one line naming who dispatches them.
 - A skill reads `../shared/` only within its own plugin. A cross-plugin agent is
   named with its prefix (`natelandau-toolkit:test-runner`) and its plugin is listed

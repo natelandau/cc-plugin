@@ -1,5 +1,5 @@
 [project]
-    description     = "Dev tooling for the natelandau-toolkit Claude Code plugin."
+    description     = "Dev tooling for a marketplace of Claude Code skill plugins."
     name            = "natelandau-toolkit"
     requires-python = ">=3.14"
     version         = "1.0.0"
