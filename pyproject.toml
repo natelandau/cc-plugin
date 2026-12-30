@@ -11,13 +11,10 @@
         "duty>=1.10.1",
         "gate-cache>=0.13.0",
         "prek>=0.6.0",
-        "pytest-clarity>=1.0.1",
         "pytest-cov>=7.1.0",
-        "pytest-devtools>=1.3.0",
         "pytest-xdist>=3.8.0",
         "pytest>=9.2.0",
         "ruff>=0.17.6",
-        "shellcheck-py>=0.11.0.1",
         "ty>=1.1.0",
         "typos>=1.53.0",
         "vulture>=2.16",
@@ -67,9 +64,7 @@
 [tool.pytest.ini_options]
     addopts        = "--color=yes --strict-config --strict-markers -n auto --dist worksteal"
     cache_dir      = ".cache/pytest"
-    columns        = 1000
     filterwarnings = ['error', 'ignore:.*Pydantic.*:UserWarning', 'ignore::DeprecationWarning:']
-    set_columns    = true
     testpaths      = ["tests"]
     xfail_strict   = true
 
@@ -105,19 +100,12 @@
             "ANN001",  # Missing type annotation for function argument
             "ANN201",  # Missing return type annotation
             "ARG001",  # Unused function argument
-            "ARG002",  # Unused method argument
-            "C901",    # Function too complex (test runners can branch a lot)
-            "D101",    # Missing docstring in public class (test fixture dataclasses)
-            "D102",    # Missing docstring in public method
             "D103",    # Missing docstring in public function (test helpers)
-            "PGH003",  # Use specific rule codes when ignoring type issues
             "PLR0913", # Too many arguments
             "PLR2004", # Magic value used in comparison
             "S101",    # Use of assert
             "S603",    # subprocess call check
             "S607",    # Starting a process with a partial executable path
-            "SLF001",  # Calling private method
-            "T201",    # `print` found (standalone test runners print results)
         ] }
         select = ["ALL"]
         unfixable = [

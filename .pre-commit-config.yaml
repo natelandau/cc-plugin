@@ -11,9 +11,6 @@ repos:
       - id: python-no-eval
       - id: python-no-log-warn
       - id: python-use-type-annotations
-      - id: rst-backticks
-      - id: rst-directive-colons
-      - id: rst-inline-touching-normal
       - id: text-unicode-replacement-char
 
   - repo: "https://github.com/pre-commit/pre-commit-hooks"
@@ -28,10 +25,8 @@ repos:
         exclude: .devcontainer/|.vscode/
       - id: check-merge-conflict
       - id: check-shebang-scripts-are-executable
-      - id: check-symlinks
       - id: check-toml
       - id: check-vcs-permalinks
-      - id: check-xml
       - id: check-yaml
       - id: debug-statements
       - id: detect-private-key
@@ -121,13 +116,6 @@ repos:
         language: system
         pass_filenames: false
         files: ^.*\.(yaml|yml)$
-
-      - id: shellcheck
-        name: shellcheck
-        entry: uv run duty shellcheck
-        language: system
-        pass_filenames: false
-        types: [shell]
 
       - id: pytest
         name: pytest
