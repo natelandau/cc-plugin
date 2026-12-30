@@ -1,6 +1,6 @@
 {
   "name": "natelandau-htmx",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "An htmx skill for hypermedia web front ends. Install per repo.",
   "author": {
     "name": "Nathaniel Landau"

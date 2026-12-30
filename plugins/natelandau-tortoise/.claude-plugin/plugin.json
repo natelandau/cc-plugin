@@ -1,6 +1,6 @@
 {
   "name": "natelandau-tortoise",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tortoise ORM v1 skill. Install per repo.",
   "author": {
     "name": "Nathaniel Landau"

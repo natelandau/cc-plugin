@@ -1,6 +1,6 @@
 {
   "name": "natelandau-flask",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Flask 3 application development skill. Install per repo.",
   "author": {
     "name": "Nathaniel Landau"
